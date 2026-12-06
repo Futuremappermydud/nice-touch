@@ -37,7 +37,7 @@ On the Quest side, `libsyncboss.so` `syncboss_input_get_led_config` (`0x533a0`) 
 
 - `roy/host.c`: new mailbox fields `0x68 timestamp_adjust` (int32 µs added to every beacon timestamp) and `0x6c beacon_timestamp`. `decrypt_uplink()` now uses the latched timestamp of the current beacon. Reserved space dropped from 0x18 to 0x10 bytes, so the offsets are unchanged.
 - `roy/host.py`: `Host.timestamp_adjust` and `Host.set_timestamp_adjust(us)`. `timestamp()` includes the adjustment, and `start()` zeroes `0x68`.
-- `nice_touch_service.py`: `PhaseControl` reads `/dev/shm/nice-touch-right-phase` (an integer, µs) every 5 ms or more and applies it when it changes.
+- `service/nice_touch_service.py`: `PhaseControl` reads `/dev/shm/nice-touch-right-phase` (an integer, µs) every 5 ms or more and applies it when it changes.
 - `tracking/ir_cam.{h,c}`, `tracking/ir_sweep.c` and `tracking/ir_capture.c`: **diagnostic-only** tools that read XRService's camera buffers with `pidfd_getfd`. `ir_sweep` steps the phase file and reports blobs in the short frames. It was never run with the controller in view. They need `kernel.yama.ptrace_scope=0`, which was set this session with sudo and lasts until reboot. vrserver is XRService's parent and would not need it. `tracking/` was rsynced to `frame:~/nice-touch/tracking/`, and `ir_capture` built there. When run, it got 0 frames because the cameras stop while the headset is idle or not worn.
 
 Verify the host changes on hardware before relying on them. Run `python3 -m roy.host` with `roy/with-radio.sh` and confirm the controller still connects and decrypts with `timestamp_adjust` = 0 and with a non-zero value.

@@ -19,6 +19,7 @@ by default; cmd 0x28 sets {period, ontime, d}, and on-time 0 turns the LEDs off)
 import ctypes
 import fcntl
 import math
+import mmap
 import os
 import struct
 import subprocess
@@ -171,7 +172,6 @@ class ExposureFeed:
         if self.map is None:
             try:
                 with open(self.path, "rb") as f:
-                    import mmap
                     self.map = mmap.mmap(f.fileno(), 16 + 64 * 32, prot=mmap.PROT_READ)
             except (OSError, ValueError):
                 return None

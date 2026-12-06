@@ -5,7 +5,7 @@ Roy decrypts the controller's uplink and runs the orientation filter itself.
 Each `Host.poll` reads the newest frame Roy wrote (inputs, orientation, link
 counters) and answers connection requests. Bit-banged SWD costs about 230 µs
 per 32-bit word, so a poll reads 21 words and the raw IMU ring is only drained
-for recordings. The SteamVR service in nice_touch_service.py publishes frames
+for recordings. The SteamVR service in service/nice_touch_service.py publishes frames
 to the driver.
 """
 
@@ -15,9 +15,7 @@ import fcntl
 import json
 import os
 import secrets
-import socket
 import struct
-import subprocess
 import sys
 import tempfile
 import time
@@ -25,18 +23,17 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from pulsar_link import (
+from pulsar.link import (
     BEACON_PERIOD_US,
     connection_accept,
     connection_request,
     decrypt,
     legacy_iv,
 )
-from roy.pair import RoyLink, open_connection
-from touch_plus_input import ControllerState, imu_sample
+from pulsar.touch_input import ControllerState, imu_sample
+from roy.openocd import RoyLink, build_firmware, openocd_session
 
 
-ROY_DIR = Path(__file__).resolve().parent
 MAILBOX = 0x20010000
 RING = MAILBOX + 0x80
 RING_ENTRIES = 64
@@ -62,22 +59,6 @@ VRSERVER_PROGRAM_LOCK = Path("/tmp/roy_dongle_program.lock")
 
 class RoyBusy(RuntimeError):
     pass
-
-
-class HostLink(RoyLink):
-    def write_words(self, address: int, *words: int) -> None:
-        values = " ".join(str(word) for word in words)
-        self.command(f"write_memory {address:#x} 32 {{{values}}}")
-
-    def read_words(self, address: int, count: int) -> list[int]:
-        return self.read(address, count, 32)
-
-    def read_bytes(self, address: int, count: int) -> bytes:
-        """Read with 32-bit accesses, which cost a quarter of byte reads over SWD."""
-        start = address & ~3
-        words = (address + count - start + 3) // 4
-        data = struct.pack(f"<{words}I", *self.read_words(start, words))
-        return data[address - start:address - start + count]
 
 
 @dataclass(frozen=True)
@@ -110,7 +91,7 @@ class LinkStats:
 
 
 class Host:
-    def __init__(self, link: HostLink, bond: dict, *, log: Callable[[str], None] = print):
+    def __init__(self, link: RoyLink, bond: dict, *, log: Callable[[str], None] = print):
         self.link = link
         self.host_id = bond["host_id"]
         self.network_key = bytes.fromhex(bond["network_key"])
@@ -279,17 +260,6 @@ class Host:
                 f"{s.mic_failed} MIC failures, {s.crc_failed} CRC failures, {self.imu_count} IMU samples")
 
 
-def build_firmware(directory: Path) -> Path:
-    firmware = directory / "host.elf"
-    subprocess.run([
-        "clang", "--target=arm-none-eabi", "-mcpu=cortex-m4", "-mthumb", "-mfloat-abi=hard",
-        "-mfpu=fpv4-sp-d16", "-fno-math-errno", "-O2", "-ffreestanding",
-        "-fno-builtin", "-Wall", "-Wextra", "-Werror", "-nostdlib", "-fuse-ld=lld",
-        f"-Wl,-T,{ROY_DIR / 'host.ld'}", str(ROY_DIR / "host.c"), "-o", str(firmware),
-    ], check=True)
-    return firmware
-
-
 @contextlib.contextmanager
 def program_lock() -> Iterator[None]:
     fd = os.open(VRSERVER_PROGRAM_LOCK, os.O_RDWR | os.O_CREAT, 0o666)
@@ -307,32 +277,17 @@ def program_lock() -> Iterator[None]:
 def roy_session(bond: dict, *, log: Callable[[str], None] = print) -> Iterator[Host]:
     """Load the host program into Roy and yield it. Roy returns to its stock image on exit."""
     with program_lock(), tempfile.TemporaryDirectory(prefix="nice-touch-host-") as temporary:
-        firmware = build_firmware(Path(temporary))
-        with socket.socket() as reservation:
-            reservation.bind(("127.0.0.1", 0))
-            port = reservation.getsockname()[1]
-        openocd = [
-            "openocd", "-c", f"gdb_port disabled; tcl_port {port}; telnet_port disabled",
-            "-c", "bindto 127.0.0.1", "-f", str(ROY_DIR / "swd.cfg"), "-c", "init",
-        ]
-        with tempfile.TemporaryFile() as openocd_log:
-            process = subprocess.Popen(openocd, stdout=openocd_log, stderr=openocd_log)
+        firmware = build_firmware(
+            "host.c", "host.ld", Path(temporary) / "host.elf",
+            "-mfloat-abi=hard", "-mfpu=fpv4-sp-d16", "-fno-math-errno", "-O2")
+        with openocd_session() as connection:
+            host = Host(RoyLink(connection), bond, log=log)
             try:
-                with open_connection(process, port) as connection:
-                    host = Host(HostLink(connection), bond, log=log)
-                    try:
-                        host.start(firmware)
-                        yield host
-                    finally:
-                        with contextlib.suppress(ConnectionError, RuntimeError, OSError):
-                            host.link.command("reset run")
-            except (ConnectionError, RuntimeError) as error:
-                openocd_log.seek(0)
-                lines = openocd_log.read().decode(errors="replace").splitlines()
-                raise RuntimeError(f"{error}\n" + "\n".join(lines[-8:])) from error
+                host.start(firmware)
+                yield host
             finally:
-                process.terminate()
-                process.wait(timeout=5)
+                with contextlib.suppress(ConnectionError, RuntimeError, OSError):
+                    host.link.command("reset run")
 
 
 def load_bond(path: Path) -> dict:

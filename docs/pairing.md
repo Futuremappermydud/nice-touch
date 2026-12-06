@@ -67,7 +67,7 @@ The program listens for device-management advertisements on **2402 MHz** using N
 | Bond plaintext | 32-bit little-endian host ID followed by a 16-byte network key |
 | CCM inputs | First 16 bytes of the X25519 shared secret, nonce of five zero bytes followed by the IV, and one zero byte of associated data |
 
-The implementation saves that same 16-byte shared-secret prefix as the per-device link key. The host generates a fresh X25519 keypair, host ID, and network key. The [register codec](../pulsar_dmm.py) handles framing and the [pairing module](../touch_plus_pairing.py) uses the installed `cryptography` package for X25519 and AES-CCM.
+The implementation saves that same 16-byte shared-secret prefix as the per-device link key. The host generates a fresh X25519 keypair, host ID, and network key. The [register codec](../pulsar/dmm.py) handles framing and the [pairing module](../pulsar/pairing.py) uses the installed `cryptography` package for X25519 and AES-CCM.
 
 ### Live verification
 

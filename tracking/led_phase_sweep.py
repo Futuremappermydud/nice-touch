@@ -1,10 +1,10 @@
 """Diagnostic: sweep the LED phase trim and watch whether XRService tracks the Touch Plus.
 
-Needs nice-touch.service running with the phase lock (phase_lock.py), the nice_touch
+Needs nice-touch.service running with the phase lock (service/phase_lock.py), the nice_touch
 driver feeding XRService, the headset worn and the controller in view. For each trim
 it reports how many XRService poses were fresh and the controller-tracking log lines.
 
-    python3 tracking/led_phase_sweep.py --start -400 --stop 400 --step 15
+    python3 -m tracking.led_phase_sweep --start -400 --stop 400 --step 15
 """
 
 import argparse
@@ -12,12 +12,10 @@ import glob
 import os
 import re
 import struct
-import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from vr_block_queue import BlockQueues, READ_LATEST  # noqa: E402
+from tracking.vr_block_queue import READ_LATEST, BlockQueues
 
 TRIM_FILE = Path("/dev/shm/nice-touch-right-phase")
 INTERESTING = re.compile(r"ContrBlobStats|ContrTotalBlobStats|ContrLedsStats|ootstrap|LED Mahalanobis|"
@@ -29,7 +27,7 @@ def xrservice_log() -> str:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--start", type=float, default=-400)
     parser.add_argument("--stop", type=float, default=400)
     parser.add_argument("--step", type=float, default=15)
@@ -75,6 +73,7 @@ def main() -> None:
             trim += args.step
     finally:
         TRIM_FILE.write_text(original)
+        log.close()
         queues.close()
 
 

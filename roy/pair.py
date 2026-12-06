@@ -5,40 +5,24 @@ import json
 import os
 import secrets
 import socket
-import subprocess
 import tempfile
 import time
 from pathlib import Path
 
-from pulsar_dmm import register_reply, register_request
-from touch_plus_pairing import Bond, PairingError, pair
+from pulsar.dmm import register_reply, register_request
+from pulsar.pairing import Bond, PairingError, pair
+from roy.openocd import RoyLink, build_firmware, openocd_session
 
 
 MAILBOX = 0x20006000
-ROY_DIR = Path(__file__).resolve().parent
 
 
-class RoyLink:
+class DmmLink(RoyLink):
+    """The register transport of roy/listen.c, which runs a DMM session with one controller."""
+
     def __init__(self, connection: socket.socket):
-        self.connection = connection
+        super().__init__(connection)
         self.request = 0
-
-    def command(self, command: str) -> str:
-        self.connection.sendall(f"if {{[catch {{{command}}} result]}} {{error $result}}; list ok $result\x1a".encode())
-        response = bytearray()
-        while not response.endswith(b"\x1a"):
-            chunk = self.connection.recv(4096)
-            if not chunk:
-                raise ConnectionError("OpenOCD closed the connection")
-            response.extend(chunk)
-        status, _, result = response[:-1].decode().partition(" ")
-        if status != "ok":
-            raise RuntimeError(f"OpenOCD command failed: {response[:-1].decode()}")
-        return result.removeprefix("{").removesuffix("}")
-
-    def read(self, address: int, count: int, width: int = 8) -> list[int]:
-        data = self.command(f"read_memory {address:#x} {width} {count}")
-        return [int(word, 0) for word in data.split()]
 
     def await_controller(self, timeout: float) -> None:
         deadline = time.monotonic() + timeout
@@ -85,16 +69,6 @@ class RoyLink:
         self.exchange(register, payload, read=False, timeout=timeout)
 
 
-def open_connection(process: subprocess.Popen, port: int) -> socket.socket:
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline and process.poll() is None:
-        try:
-            return socket.create_connection(("127.0.0.1", port), timeout=3)
-        except ConnectionRefusedError:
-            time.sleep(0.05)
-    raise RuntimeError("OpenOCD did not start")
-
-
 def save_bond(path: Path, record: dict, *, confirmed: bool) -> None:
     record["confirmed"] = confirmed
     if not confirmed:
@@ -118,7 +92,7 @@ def save_bond(path: Path, record: dict, *, confirmed: bool) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def pair_controller(args: argparse.Namespace, link: RoyLink) -> None:
+def pair_controller(args: argparse.Namespace, link: DmmLink) -> None:
     host_id = secrets.randbelow((1 << 32) - 1) + 1
     network_key = secrets.token_bytes(16)
     record = {
@@ -137,38 +111,20 @@ def pair_controller(args: argparse.Namespace, link: RoyLink) -> None:
 
 
 def run(args: argparse.Namespace, firmware: Path) -> None:
-    with socket.socket() as port_reservation:
-        port_reservation.bind(("127.0.0.1", 0))
-        port = port_reservation.getsockname()[1]
-
-    openocd = [
-        "openocd", "-c", f"gdb_port disabled; tcl_port {port}; telnet_port disabled",
-        "-c", "bindto 127.0.0.1", "-f", str(ROY_DIR / "swd.cfg"), "-c", "init",
-    ]
-    with tempfile.TemporaryFile() as log:
-        process = subprocess.Popen(openocd, stdout=log, stderr=log)
+    with openocd_session() as connection:
+        link = DmmLink(connection)
         try:
-            with open_connection(process, port) as connection:
-                link = RoyLink(connection)
-                try:
-                    link.command(f"reset halt; load_image {{{firmware}}} 0 elf")
-                    link.command(f"mww {MAILBOX:#x} {args.controller & 0xffffffff:#x}")
-                    link.command(f"mww {MAILBOX + 528:#x} {args.controller >> 32:#x}")
-                    link.command("reg sp 0x20008000; reg xpsr 0x01000000; resume 0x20002000")
-                    print("Roy is listening for the selected controller", flush=True)
-                    link.await_controller(args.timeout)
-                    print("Roy received a DMM reply from the selected controller", flush=True)
-                    if not args.probe:
-                        pair_controller(args, link)
-                finally:
-                    link.command("reset run")
-        except (ConnectionError, RuntimeError) as error:
-            log.seek(0)
-            lines = log.read().decode(errors="replace").splitlines()
-            raise RuntimeError(f"{error}\n" + "\n".join(lines[-8:])) from error
+            link.command(f"reset halt; load_image {{{firmware}}} 0 elf")
+            link.command(f"mww {MAILBOX:#x} {args.controller & 0xffffffff:#x}")
+            link.command(f"mww {MAILBOX + 528:#x} {args.controller >> 32:#x}")
+            link.command("reg sp 0x20008000; reg xpsr 0x01000000; resume 0x20002000")
+            print("Roy is listening for the selected controller", flush=True)
+            link.await_controller(args.timeout)
+            print("Roy received a DMM reply from the selected controller", flush=True)
+            if not args.probe:
+                pair_controller(args, link)
         finally:
-            process.terminate()
-            process.wait(timeout=5)
+            link.command("reset run")
 
 
 def main() -> None:
@@ -188,12 +144,7 @@ def main() -> None:
         parser.error("timeout must be greater than zero and at most 90 seconds")
 
     with tempfile.TemporaryDirectory(prefix="nice-touch-roy-") as temporary:
-        firmware = Path(temporary) / "radio.elf"
-        subprocess.run([
-            "clang", "--target=arm-none-eabi", "-mcpu=cortex-m4", "-mthumb", "-Oz", "-ffreestanding",
-            "-fno-builtin", "-Wall", "-Wextra", "-Werror", "-nostdlib", "-fuse-ld=lld",
-            f"-Wl,-T,{ROY_DIR / 'listen.ld'}", str(ROY_DIR / "listen.c"), "-o", str(firmware),
-        ], check=True)
+        firmware = build_firmware("listen.c", "listen.ld", Path(temporary) / "radio.elf", "-Oz")
         try:
             run(args, firmware)
         except (ConnectionError, RuntimeError, OSError, ValueError) as error:

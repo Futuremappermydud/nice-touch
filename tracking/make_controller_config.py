@@ -12,6 +12,7 @@ import argparse
 import json
 import math
 import sys
+from pathlib import Path
 
 
 def unit(v):
@@ -21,13 +22,13 @@ def unit(v):
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("calibration", help="Quest controller calibration JSON (right.json / left.json)")
+    p.add_argument("calibration", type=Path, help="Quest controller calibration JSON (right.json / left.json)")
     p.add_argument("--serial", required=True)
     p.add_argument("--role", choices=("left_hand", "right_hand"), required=True)
     p.add_argument("--model-number", default=None)
     args = p.parse_args()
 
-    cal = json.load(open(args.calibration))["TrackedObject"]
+    cal = json.loads(args.calibration.read_text())["TrackedObject"]
     points = [cal["ModelPoints"][k] for k in sorted(cal["ModelPoints"], key=lambda k: int(k[5:]))]
     model = args.model_number or ("Touch_Plus_Right" if args.role == "right_hand" else "Touch_Plus_Left")
     identity = {"plus_x": [1, 0, 0], "plus_z": [0, 0, 1]}

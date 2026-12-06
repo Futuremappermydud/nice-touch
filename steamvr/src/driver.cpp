@@ -1,6 +1,6 @@
 // SteamVR driver for a Quest 3 Touch Plus controller hosted by the Frame's Roy radio.
 //
-// nice_touch_service.py runs the radio and publishes input and IMU orientation
+// service/nice_touch_service.py runs the radio and publishes input and IMU orientation
 // in shared memory (shared_state.h). This driver exposes that as an
 // oculus_touch controller. Touch Plus has no position source here, so the
 // position comes from an elbow model anchored to the headset, and yaw is

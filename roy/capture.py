@@ -4,6 +4,11 @@ import argparse
 import struct
 from pathlib import Path
 
+MAGIC = 0x524F5931
+HEADER_SIZE = 12
+PACKET_COUNT = 16
+PACKET_SIZE = 256
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -11,18 +16,15 @@ def main() -> None:
     parser.add_argument("--raw", action="store_true", help="also show the full advertisement bytes")
     args = parser.parse_args()
     data = args.dump.read_bytes()
-    header_size = 12
-    packet_count = 16
-    packet_size = 256
-    if len(data) != header_size + packet_count * packet_size:
+    if len(data) != HEADER_SIZE + PACKET_COUNT * PACKET_SIZE:
         parser.error("invalid Roy capture size")
     magic, good, bad = struct.unpack_from("<III", data)
-    if magic != 0x524F5931:
+    if magic != MAGIC:
         parser.error("Roy radio listener did not initialize")
     print(f"{good} CRC-valid packets, {bad} CRC failures")
     seen = set()
-    for i in range(max(0, good - packet_count), good):
-        offset = header_size + i % packet_count * packet_size
+    for i in range(max(0, good - PACKET_COUNT), good):
+        offset = HEADER_SIZE + i % PACKET_COUNT * PACKET_SIZE
         frame = data[offset:offset + 1 + data[offset]]
         if frame[:2] == b"\x20\x02":
             controller_type, controller_id = struct.unpack_from("<IQ", frame, 2)

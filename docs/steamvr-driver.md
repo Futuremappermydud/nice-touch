@@ -22,7 +22,7 @@ systemctl --user restart steamvr.service
 | Part | Runs in | Role |
 | --- | --- | --- |
 | [`roy/host.c`](../roy/host.c) | Roy RAM | Pulsar host, uplink decryption, notification table, IMU orientation filter, and an 8-entry ring of 80-byte frames written every 2 ms |
-| [`nice_touch_service.py`](../nice_touch_service.py) | systemd user service | Loads the program over SWD, answers connection requests, reads one frame per poll, and publishes `/dev/shm/nice-touch-right` |
+| [`service/nice_touch_service.py`](../service/nice_touch_service.py) | systemd user service | Loads the program over SWD, answers connection requests, reads one frame per poll, and publishes `/dev/shm/nice-touch-right` |
 | [`steamvr/src/driver.cpp`](../steamvr/src/driver.cpp) | vrserver | Reads the shared block, adds the controller when it connects, and reports inputs and pose |
 
 SteamVR's `driver_cv.so` owns Roy's SPI port and data-ready line, but not the SWD or reset lines. When Roy stops answering, vrserver logs `Waiting for Roy dongle connection` and keeps running. The service holds `/tmp/roy_dongle_program.lock`, which vrserver takes before it reflashes Roy, so SteamVR does not reprogram Roy underneath it. At SteamVR start, vrserver briefly holds that lock itself. The service then retries after three seconds.
@@ -40,7 +40,7 @@ Notification 1 carries one sample about every 1980 µs. The layout is a 32-bit �
 
 The factory calibration matrices in the Quest's controller JSON (`AccCalibration`, `GyroCalibration`) encode the axis permutation `(x, y, z) = (raw x, −raw z, raw y)`. That gives the OpenVR controller frame directly: +X right, +Y up, −Z forward. Holding the controller level puts gravity on +Y.
 
-The filter is a Mahony complementary filter. It integrates the gyro, corrects toward gravity while |a| is within 8 % of 1 g, and learns gyro bias after 0.4 s of stillness. [`imu_fusion.py`](../imu_fusion.py) is the reference version used to tune it offline, and `roy/host.c` runs the same filter in single-precision float. On the recording, heading drift over 130 s at rest was below 0.1° after the filter learned a 0.42 °/s bias.
+The filter is a Mahony complementary filter. It integrates the gyro, corrects toward gravity while |a| is within 8 % of 1 g, and learns gyro bias after 0.4 s of stillness. [`service/imu_fusion.py`](../service/imu_fusion.py) is the reference version used to tune it offline, and `roy/host.c` runs the same filter in single-precision float. On the recording, heading drift over 130 s at rest was below 0.1° after the filter learned a 0.42 °/s bias.
 
 Heading has no absolute reference. The driver turns the controller's heading onto the headset's when the controller connects, and again when the system button is held for one second (`recenterHoldSeconds`).
 

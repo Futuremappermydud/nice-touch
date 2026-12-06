@@ -9,7 +9,7 @@
  * IMU sample, because SWD is too slow to copy the 500 Hz IMU stream to Linux.
  * Each beacon interval ends with a compact frame that the host reads in one
  * access. Keep the mailbox layout in sync with roy/host.py and the filter in
- * sync with imu_fusion.py.
+ * sync with service/imu_fusion.py.
  */
 #include <stdint.h>
 
@@ -397,7 +397,7 @@ static int decrypt_uplink(void) {
     return CCM(0x104) && !CCM(0x108) && CCM(0x400);
 }
 
-/* Complementary (Mahony) filter; see imu_fusion.py for the derivation of the constants. */
+/* Complementary (Mahony) filter; see service/imu_fusion.py for the derivation of the constants. */
 #define GYRO_SCALE (3.14159265f / 180.0f / 8.192f) /* rad/s per count */
 #define ACCEL_SCALE (1.0f / 1000.0f)              /* g per count */
 #define KP 1.0f
@@ -542,7 +542,7 @@ static void write_frame(void) {
     for (int i = 0; i < 3; ++i) {
         frame->rate[i] = world[i];
     }
-    /* Raw notification bytes; the host decodes them with touch_plus_input.py. */
+    /* Raw notification bytes; the host decodes them with pulsar/touch_input.py. */
     static const uint8_t ids[5] = {4, 0, 9, 3, 2};
     static const uint8_t sizes[5] = {1, 1, 2, 3, 4};
     unsigned at = 0;

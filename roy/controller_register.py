@@ -1,6 +1,6 @@
 """Diagnostic: read and write the connected controller's Pulsar registers over Roy's downlink.
 
-Attaches to the openocd that nice-touch.service runs (like controller_log.py).
+Attaches to the openocd that nice-touch.service runs (like roy/controller_log.py).
 
 The host-to-controller path (SyncBoss pulsar_tl_host.c, Elk 0x2369c):
   beacon connection-layer payload = [destination slot mask][uplink ack mask][TL frame]
@@ -10,11 +10,11 @@ register, sequence and direction match the previous one, so repeating a frame
 over several beacons is safe. Replies come back as uplink TL frames with the
 register in header byte 0 (Roy captures them into its tl ring).
 
-  controller_register.py tl                 # show uplink TL frames (to learn endpoints)
-  controller_register.py read 0x28          # read the IR LED config
-  controller_register.py write 0x28 <hex>   # raw write
-  controller_register.py led 33333 19 -9    # write the IR LED config, then read it back
-  controller_register.py init               # the writes libsyncboss sends after enumeration
+  python3 -m roy.controller_register tl                 # show uplink TL frames (to learn endpoints)
+  python3 -m roy.controller_register read 0x28          # read the IR LED config
+  python3 -m roy.controller_register write 0x28 <hex>   # raw write
+  python3 -m roy.controller_register led 33333 19 -9    # write the IR LED config, then read it back
+  python3 -m roy.controller_register init               # the writes libsyncboss sends after enumeration
 
 libsyncboss's connect-time sequence (pulsar_input_cache.c, 0x5d3f8..0x5e24c):
   write 0x20 [0] (select primary MCU), read 0x24, 0x25 (app versions), write 0x20 [1] and
@@ -30,7 +30,8 @@ import struct
 import time
 from pathlib import Path
 
-from controller_log import Tcl, openocd_port
+from roy.controller_log import attach, openocd_port
+from roy.openocd import RoyLink
 
 MAILBOX = 0x20010000
 DL_MASK = MAILBOX + 0x4284
@@ -48,15 +49,9 @@ REPEAT_BEACONS = 16
 SEQ_FILE = Path("/tmp/nice-touch-downlink-seq")
 
 
-def write_bytes(tcl: Tcl, address: int, data: bytes) -> None:
+def write_bytes(link: RoyLink, address: int, data: bytes) -> None:
     data = data + bytes(-len(data) % 4)
-    words = struct.unpack(f"<{len(data) // 4}I", data)
-    tcl.cmd(f"write_memory {address:#x} 32 {{{' '.join(map(str, words))}}}")
-
-
-def read_bytes(tcl: Tcl, address: int, count: int) -> bytes:
-    words = tcl.words(address, (count + 3) // 4)
-    return struct.pack(f"<{len(words)}I", *words)[:count]
+    link.write_words(address, *struct.unpack(f"<{len(data) // 4}I", data))
 
 
 def next_seq() -> int:
@@ -68,14 +63,14 @@ def next_seq() -> int:
     return seq
 
 
-def tl_frames(tcl: Tcl, seen: int) -> tuple[int, list[tuple[int, bytes]]]:
-    count = tcl.words(TL_COUNT, 1)[0]
+def tl_frames(link: RoyLink, seen: int) -> tuple[int, list[tuple[int, bytes]]]:
+    count = link.read_words(TL_COUNT, 1)[0]
     if count < seen:
         seen = 0
     seen = max(seen, count - TL_ENTRIES)
     out = []
     for index in range(seen, count):
-        raw = read_bytes(tcl, TL_RING + (index % TL_ENTRIES) * TL_ENTRY, TL_ENTRY)
+        raw = link.read_bytes(TL_RING + (index % TL_ENTRIES) * TL_ENTRY, TL_ENTRY)
         beacon, length = struct.unpack_from("<IB", raw)
         out.append((beacon, raw[5:5 + min(length, TL_ENTRY - 5)]))
     return count, out
@@ -89,24 +84,24 @@ def describe(frame: bytes) -> str:
             f"b6 {flags >> 6 & 1} b7 {flags >> 7 & 1} | {frame[2:].hex(' ')}")
 
 
-def send(tcl: Tcl, register: int, data: bytes, read: bool) -> int:
+def send(link: RoyLink, register: int, data: bytes, read: bool) -> int:
     if len(data) > 32:
         raise SystemExit("at most 32 data bytes")
     seq = next_seq()
-    tcl.cmd(f"write_memory {DL_REMAINING:#x} 32 {{0}}")
-    tcl.cmd(f"write_memory {DL_MASK:#x} 32 {{{1 << CONNECTED_SLOT} 0 {len(data)}}}")
-    write_bytes(tcl, DL_HEADER, bytes([register, seq | (0x10 if read else 0), 0, 0]))
+    link.write_words(DL_REMAINING, 0)
+    link.write_words(DL_MASK, 1 << CONNECTED_SLOT, 0, len(data))
+    write_bytes(link, DL_HEADER, bytes([register, seq | (0x10 if read else 0), 0, 0]))
     if data:
-        write_bytes(tcl, DL_DATA, data)
-    tcl.cmd(f"write_memory {DL_REMAINING:#x} 32 {{{REPEAT_BEACONS}}}")
+        write_bytes(link, DL_DATA, data)
+    link.write_words(DL_REMAINING, REPEAT_BEACONS)
     return seq
 
 
-def watch(tcl: Tcl, seconds: float, register: int | None, seen: int) -> list[bytes]:
+def watch(link: RoyLink, seconds: float, register: int | None, seen: int) -> list[bytes]:
     hits = []
     end = time.monotonic() + seconds
     while time.monotonic() < end:
-        seen, frames = tl_frames(tcl, seen)
+        seen, frames = tl_frames(link, seen)
         for beacon, frame in frames:
             if register is None or (frame and frame[0] == register):
                 print(f"beacon {beacon}: {describe(frame)}", flush=True)
@@ -115,8 +110,16 @@ def watch(tcl: Tcl, seconds: float, register: int | None, seen: int) -> list[byt
     return hits
 
 
+def read_led_config(link: RoyLink, seconds: float, seen: int) -> None:
+    seq = send(link, 0x28, b"", read=True)
+    print(f"read reg 0x28 seq {seq}")
+    for frame in watch(link, seconds, 0x28, seen):
+        if len(frame) >= 14:
+            print("  IR LED config: period %d ontime %d d %d" % struct.unpack_from("<IIi", frame, 2))
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
     tl = sub.add_parser("tl")
     tl.add_argument("--seconds", type=float, default=3)
@@ -142,48 +145,39 @@ def main() -> None:
     port = openocd_port()
     if port is None:
         raise SystemExit("nice-touch.service's openocd is not running")
-    tcl = Tcl(port)
+    link = attach(port)
 
     if args.command == "tl":
         if args.ignore is not None:
             bitmap = bytearray(32)
             for value in args.ignore:
                 bitmap[value >> 3] |= 1 << (value & 7)
-            write_bytes(tcl, TL_IGNORE, bytes(bitmap))
-        watch(tcl, args.seconds, None, tcl.words(TL_COUNT, 1)[0])
+            write_bytes(link, TL_IGNORE, bytes(bitmap))
+        watch(link, args.seconds, None, link.read_words(TL_COUNT, 1)[0])
         return
 
-    seen = tcl.words(TL_COUNT, 1)[0]
+    seen = link.read_words(TL_COUNT, 1)[0]
     if args.command == "read":
-        seq = send(tcl, args.register, b"", read=True)
+        seq = send(link, args.register, b"", read=True)
         print(f"read reg {args.register:#04x} seq {seq}")
-        watch(tcl, args.seconds, args.register, seen)
+        watch(link, args.seconds, args.register, seen)
     elif args.command == "write":
-        seq = send(tcl, args.register, args.data, read=False)
+        seq = send(link, args.register, args.data, read=False)
         print(f"write reg {args.register:#04x} seq {seq}: {args.data.hex(' ')}")
-        watch(tcl, args.seconds, args.register, seen)
+        watch(link, args.seconds, args.register, seen)
     elif args.command == "init":
         for register, data in ((0x09, b"\0"), (0xA1, b"\0"),
                                (0x28, struct.pack("<IIi", args.period, args.ontime, args.d))):
-            seq = send(tcl, register, data, read=False)
+            seq = send(link, register, data, read=False)
             print(f"write reg {register:#04x} seq {seq}: {data.hex(' ')}")
             time.sleep(0.15)  # REPEAT_BEACONS * 2 ms, with margin
-        seq = send(tcl, 0x28, b"", read=True)
-        print(f"read reg 0x28 seq {seq}")
-        for frame in watch(tcl, args.seconds, 0x28, seen):
-            if len(frame) >= 14:
-                print("  IR LED config: period %d ontime %d d %d" % struct.unpack_from("<IIi", frame, 2))
+        read_led_config(link, args.seconds, seen)
     else:
         data = struct.pack("<IIi", args.period, args.ontime, args.d)
-        seq = send(tcl, 0x28, data, read=False)
+        seq = send(link, 0x28, data, read=False)
         print(f"write reg 0x28 seq {seq}: period {args.period} ontime {args.ontime} d {args.d}")
-        watch(tcl, args.seconds / 2, 0x28, seen)
-        seen = tcl.words(TL_COUNT, 1)[0]
-        seq = send(tcl, 0x28, b"", read=True)
-        print(f"read reg 0x28 seq {seq}")
-        for frame in watch(tcl, args.seconds, 0x28, seen):
-            if len(frame) >= 14:
-                print("  IR LED config: period %d ontime %d d %d" % struct.unpack_from("<IIi", frame, 2))
+        watch(link, args.seconds / 2, 0x28, seen)
+        read_led_config(link, args.seconds, link.read_words(TL_COUNT, 1)[0])
 
 
 if __name__ == "__main__":

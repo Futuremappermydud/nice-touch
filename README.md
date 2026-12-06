@@ -25,4 +25,15 @@ Pairs Quest 3 Touch Plus controllers using the Steam Frame’s built-in Roy radi
 - [XRService controller queues](docs/xrservice-controller-queues.md) covers the `driver_cv` side of the controller tracking interface.
 - [Constellation handoff](docs/constellation-handoff.md) is the starting point for constellation tracking on the Frame.
 
-The software entry points are [`roy/capture.sh`](roy/capture.sh) for radio discovery, [`roy/pair.py`](roy/pair.py) for the secure exchange, [`roy/host.py`](roy/host.py) for the connected input link, [`steamvr/install.sh`](steamvr/install.sh) for the SteamVR driver and service, and [`quest/decode_controller_calibration.py`](quest/decode_controller_calibration.py) for calibration decoding. Device extracts are local under `quest-extract/`. Confirmed bonds contain keys and live on the Frame.
+## Layout
+
+| Folder | Contents |
+| --- | --- |
+| [`pulsar/`](pulsar/) | Touch Plus protocol codecs: link and connection layers, DMM registers, secure pairing, and input notifications. No hardware access |
+| [`roy/`](roy/) | Programs that run in Roy's RAM (`host.c`, `listen.c`) and the Python that loads and drives them over SWD |
+| [`service/`](service/) | `nice-touch.service`: hosts the controller on Roy, locks the LED phase, and publishes state to the driver |
+| [`steamvr/`](steamvr/) | The SteamVR driver, its resources, and the install scripts |
+| [`tracking/`](tracking/) | Constellation-tracking experiments on the Frame |
+| [`quest/`](quest/) | Tools for files pulled from the Quest |
+
+Run the Python from the repository root as modules, for example `python3 -m roy.host`. The software entry points are [`roy/capture.sh`](roy/capture.sh) for radio discovery, [`roy/pair.py`](roy/pair.py) for the secure exchange, [`roy/host.py`](roy/host.py) for the connected input link, [`steamvr/install.sh`](steamvr/install.sh) for the SteamVR driver and service, and [`quest/decode_controller_calibration.py`](quest/decode_controller_calibration.py) for calibration decoding. Device extracts are local under `quest-extract/`. Confirmed bonds contain keys and live on the Frame.

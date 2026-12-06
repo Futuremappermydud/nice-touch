@@ -1,5 +1,5 @@
-// Controller state that nice_touch_service.py publishes in /dev/shm.
-// Keep in sync with STATE_FORMAT in nice_touch_service.py.
+// Controller state that service/nice_touch_service.py publishes in /dev/shm.
+// Keep in sync with STATE_FORMAT in service/nice_touch_service.py.
 #pragma once
 
 #include <cstddef>

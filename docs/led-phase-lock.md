@@ -7,8 +7,8 @@ Goal: fire the Touch Plus IR LEDs (19 µs pulses, period 33,333 µs) inside XRSe
 | Piece | Where | Result |
 | --- | --- | --- |
 | Exposure times | `steamvr/src/exposure_tap.cpp` wraps driver_cv's `onAddFutureControllerCameraExposureTimings` vtable slot (driver_cv.so+`0x4b3de8` → `0xd5808`, checked before patching) and writes `/dev/shm/nice-touch-exposure` | `(start, end)` in `CLOCK_MONOTONIC_RAW`, 37.2 µs long, exactly 1/30 s apart, delivered about 8 ms after the exposure. Stops while the headset is off (cameras paused) |
-| Host ↔ Roy clock | `phase_lock.py` `SyncLine`/`TimeSync` borrows vrserver's `nrf_time_sync` handle (gpiochip9 line 11 = Roy **P0.26**) with `pidfd_getfd` and raises it between two raw-clock reads; `roy/host.c` `time_sync_poll` captures the edge with GPIOTE → PPI → TIMER1 and relates it to the DWT beacon schedule | Fit residual 0.4–0.7 µs; Roy's beacon clock runs about −36 ppm against the host |
-| Phase control | `phase_lock.py` `PhaseLock` sets the beacon `timestamp_adjust` target so that the LED pulse centre (d = −9 µs mod 33,333 in controller time; d is the centre, and the start is d − ontime/2, Elk `0x156f6`) lands on the exposure centre, plus a trim from `/dev/shm/nice-touch-right-phase` | Updates at 10 Hz |
+| Host ↔ Roy clock | `service/phase_lock.py` `SyncLine`/`TimeSync` borrows vrserver's `nrf_time_sync` handle (gpiochip9 line 11 = Roy **P0.26**) with `pidfd_getfd` and raises it between two raw-clock reads; `roy/host.c` `time_sync_poll` captures the edge with GPIOTE → PPI → TIMER1 and relates it to the DWT beacon schedule | Fit residual 0.4–0.7 µs; Roy's beacon clock runs about −36 ppm against the host |
+| Phase control | `service/phase_lock.py` `PhaseLock` sets the beacon `timestamp_adjust` target so that the LED pulse centre (d = −9 µs mod 33,333 in controller time; d is the centre, and the start is d − ontime/2, Elk `0x156f6`) lands on the exposure centre, plus a trim from `/dev/shm/nice-touch-right-phase` | Updates at 10 Hz |
 | Slew | `roy/host.c` `ADJUST_SLEW_PER_BEACON` (10 µs per beacon) | See below |
 
 ## The controller's time translator (Elk)
@@ -20,7 +20,7 @@ Goal: fire the Touch Plus IR LEDs (19 µs pulses, period 33,333 µs) inside XRSe
 
 ## Live results (2026-12-04, headset worn, controller in view)
 
-- A sweep with trims from −450 to +450 µs in 15 µs steps (`tracking/led_phase_sweep.py`) gave **no XRService pose** at any trim (`/xrservice/controller_1/pose` stayed at `t = -1`).
+- A sweep with trims from −450 to +450 µs in 15 µs steps (`python3 -m tracking.led_phase_sweep`) gave **no XRService pose** at any trim (`/xrservice/controller_1/pose` stayed at `t = -1`).
 - XRService logged `Couldn't find any neighbor for pair/index` at about 250/s throughout, independent of the trim. It logs this as soon as controller-frame processing starts, even with the headset idle, so it is not evidence of our LEDs.
 
 ## The LEDs never fire (checked 2026-12-04)
@@ -34,7 +34,7 @@ What Elk needs before it pulses:
 - **Beacon time path.** Boot (`0x1a69e`) sets `TIMER1` to 1 MHz and resets both translators. A radio address match in RX captures `TIMER1` (`0x25444`, sets `0x2000699c`). `beacon_time_handler` (`ctx+0x1d0`) feeds the translator. On paper our beacons satisfy all of this.
 - After connecting, the controller logs nothing about the LEDs or system time. The only error is **`{WRLS}: Failed to receive ready signal from host`** (Elk `0x17cfa`). The wireless thread waits at startup for a "ready signal" (wireless event bit 5, handled near `0x183b0`) and then carries on. The Quest also sends a "constellation cadence [P, D]" (SyncBoss) and waits for an ack. Roy sends no downlink, so neither happens.
 
-Tool: `roy/controller_log.py [--restart]` prints the controller's own log (notification 26). Roy now keeps every chunk in a ring at mailbox `0x3a80`. Chunk decoding is approximate: byte 0 is a flag or sequence byte, and some chunks repeat.
+Tool: `python3 -m roy.controller_log [--restart]` prints the controller's own log (notification 26). Roy now keeps every chunk in a ring at mailbox `0x3a80`. Chunk decoding is approximate: byte 0 is a flag or sequence byte, and some chunks repeat.
 
 ## Not yet verified
 
@@ -79,8 +79,8 @@ HFXO, acquires system time, then **blocks with no timeout** in 0x2b924 until the
 is valid, which needs Elk's beacon time handler 0x256ac to accept beacon timestamps. So either
 the translator never becomes valid, or the LEDs pulse 19 µs outside every exposure. A
 register read/write over the downlink tells these apart:
-`roy/controller_register.py read 0x28` and `led 33333 19 -9` (then look for the IRLD line in
-`controller_log.py`). Roy captures uplink TL frames into `tl[]` (mailbox 0x42d4) for the replies.
+`python3 -m roy.controller_register read 0x28` and `led 33333 19 -9` (then look for the IRLD line in
+`roy.controller_log`). Roy captures uplink TL frames into `tl[]` (mailbox 0x42d4) for the replies.
 
 ### Host init and heartbeat (libsyncboss.so)
 
@@ -112,4 +112,4 @@ Optional: write 0x49 (32 bytes) state timeouts (`pulsar_manager_set_state_timeou
 link layer: beacons plus the uplink ack mask. The controller drops the link after
 `PULSAR_DEVICE_MISSED_BEACONS_BEFORE_DC` missed beacons.
 
-`roy/controller_register.py init` replays steps 4–5 plus the 0x28 write, then reads 0x28 back.
+`python3 -m roy.controller_register init` replays steps 4–5 plus the 0x28 write, then reads 0x28 back.

@@ -17,10 +17,10 @@ import time
 import zlib
 from pathlib import Path
 
-from imu_fusion import ClockMap
-from phase_lock import PhaseLock
+from pulsar.touch_input import ControllerState
 from roy.host import Frame, RoyBusy, load_bond, roy_session
-from touch_plus_input import ControllerState
+from service.imu_fusion import ClockMap
+from service.phase_lock import PhaseLock
 
 STATE_MAGIC = 0x3153544E
 STATE_FORMAT = "<8I2d4f3f4f4xQ3f3fI4x"
@@ -30,11 +30,13 @@ STANDARD_GRAVITY = 9.80665
 
 CONNECTED = 1
 ORIENTATION_VALID = 2
+# Bit layouts of the Buttons and Touches enums in steamvr/src/shared_state.h. These differ
+# from the notification bits in pulsar/touch_input.py.
 BUTTON_BITS = {"a": 0, "b": 1, "stick": 2, "system": 3}
 TOUCH_BITS = {"a": 0, "b": 1, "stick": 2, "thumbrest": 3, "trigger": 4, "trigger2": 5}
 LINK_TIMEOUT_BEACONS = 100  # 200 ms without an uplink means the controller is gone
 DEFAULT_BOND = Path.home() / ".local/state/nice-touch/right-touch-plus.bond.json"
-# Text file holding a trim in µs for the LED phase lock (phase_lock.py): positive values
+# Text file holding a trim in µs for the LED phase lock (service/phase_lock.py): positive values
 # make the LED pulse land later relative to the camera exposure.
 PHASE_TRIM_FILE = Path("/dev/shm/nice-touch-right-phase")
 
