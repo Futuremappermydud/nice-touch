@@ -1,0 +1,11 @@
+{
+	"driver_nice_touch": {
+		"enable": true,
+		"stateFile": "/dev/shm/nice-touch-right",
+		"elbowRight": 0.19,
+		"elbowDown": 0.48,
+		"elbowForward": -0.02,
+		"forearmLength": 0.32,
+		"recenterHoldSeconds": 1.0
+	}
+}

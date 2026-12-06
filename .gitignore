@@ -1,0 +1,7 @@
+__pycache__/
+*.bond.json
+quest-extract/
+steamvr/nice_touch/bin/
+libtrackingengines.so
+libmrengine.so
+libhzos_trackinghost.meta.so
