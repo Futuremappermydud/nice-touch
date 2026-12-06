@@ -100,7 +100,7 @@ adb pull /system_ext/lib64/libmrengine.so "$out/runtime/"
 adb pull /odm/etc/input_tracking/runtime/eureka/ruby "$out/ruby"
 ```
 
-The initial workspace already had `libtrackingengines.so`, `libhzos_trackinghost.meta.so`, and `libmrengine.so` at the repository root. The first two matched the copies on the headset. These are extracted Android binaries and model files. Reusing them would require reproducing their runtime interfaces and inputs.
+The initial workspace already had `libtrackingengines.so`, `libhzos_trackinghost.meta.so`, and `libmrengine.so`; they now sit in `quest-extract/tracking/lib64/` and `quest-extract/tracking/runtime/`. The first two matched the copies on the headset. These are extracted Android binaries and model files. Reusing them would require reproducing their runtime interfaces and inputs.
 
 ### Check the running pipeline
 

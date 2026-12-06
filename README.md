@@ -15,10 +15,14 @@ Pairs Quest 3 Touch Plus controllers using the Steam Frame’s built-in Roy radi
 
 ## Documentation
 
-- [Pairing and radio operation](quest-3-touch-plus-pairing.md) covers the Quest pairing trace, Pulsar register exchange, Frame setup, live test, and recovery.
+- [Pairing and radio operation](docs/pairing.md) covers the Quest pairing trace, Pulsar register exchange, Frame setup, live test, and recovery.
 - [Calibration and tracking](docs/quest-tracking.md) lists the device paths, records the recovered formats, and shows how to pull the files again.
 - [Pose prediction](docs/quest-prediction.md) records the algorithms, constants, disassembly offsets, and what the live diagnostics establish.
 - [SteamVR driver](docs/steamvr-driver.md) covers installation, the Roy/service/driver split, IMU scales and axes, and what is not done.
 - [Pulsar host and controller input](docs/pulsar-host.md) covers the beacon, connection, encryption, and notification formats, and how to read controller input on the Frame.
+- [LED phase lock](docs/led-phase-lock.md) covers timing the Touch Plus IR LEDs to the Frame's controller-camera exposure.
+- [Roy SPI protocol](docs/roy-spi-protocol.md) records the first capture of the Roy ↔ `driver_cv` SPI traffic.
+- [XRService controller queues](docs/xrservice-controller-queues.md) covers the `driver_cv` side of the controller tracking interface.
+- [Constellation handoff](docs/constellation-handoff.md) is the starting point for constellation tracking on the Frame.
 
 The software entry points are [`roy/capture.sh`](roy/capture.sh) for radio discovery, [`roy/pair.py`](roy/pair.py) for the secure exchange, [`roy/host.py`](roy/host.py) for the connected input link, [`steamvr/install.sh`](steamvr/install.sh) for the SteamVR driver and service, and [`quest/decode_controller_calibration.py`](quest/decode_controller_calibration.py) for calibration decoding. Device extracts are local under `quest-extract/`. Confirmed bonds contain keys and live on the Frame.

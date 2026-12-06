@@ -51,7 +51,7 @@ Start the Quest’s controller-pairing flow while `logcat` is running. This capt
 
 ## Steam Frame implementation
 
-The Roy program runs in the radio’s RAM. Stock SteamVR uses `/dev/spidev0.1` for its controller traffic and programs Roy over SWD at startup. The pairing tool uses the same on-board SWD connection to load a temporary program. OpenOCD uses `linuxgpiod` on GPIO chip 9, with SWCLK on 51, SWDIO on 50, and reset on 164. The Frame’s `steamos` user had access through the `gpiod` group. See [the OpenOCD configuration](roy/swd.cfg) and [the radio program](roy/listen.c).
+The Roy program runs in the radio’s RAM. Stock SteamVR uses `/dev/spidev0.1` for its controller traffic and programs Roy over SWD at startup. The pairing tool uses the same on-board SWD connection to load a temporary program. OpenOCD uses `linuxgpiod` on GPIO chip 9, with SWCLK on 51, SWDIO on 50, and reset on 164. The Frame’s `steamos` user had access through the `gpiod` group. See [the OpenOCD configuration](../roy/swd.cfg) and [the radio program](../roy/listen.c).
 
 The program listens for device-management advertisements on **2402 MHz** using Nordic 2 Mbit mode and a 3-byte CRC. It uses the low 32 bits of the selected controller’s 64-bit advertisement ID as the radio base address for a session on **2426 MHz**. It checks the full 64-bit ID before switching channels. A live discovery test received 268 CRC-valid advertisements and two CRC failures. The capture decoder prints the controller ID and type without printing the rest of the advertisement by default.
 
@@ -67,17 +67,17 @@ The program listens for device-management advertisements on **2402 MHz** using N
 | Bond plaintext | 32-bit little-endian host ID followed by a 16-byte network key |
 | CCM inputs | First 16 bytes of the X25519 shared secret, nonce of five zero bytes followed by the IV, and one zero byte of associated data |
 
-The implementation saves that same 16-byte shared-secret prefix as the per-device link key. The host generates a fresh X25519 keypair, host ID, and network key. The [register codec](pulsar_dmm.py) handles framing and the [pairing module](touch_plus_pairing.py) uses the installed `cryptography` package for X25519 and AES-CCM.
+The implementation saves that same 16-byte shared-secret prefix as the per-device link key. The host generates a fresh X25519 keypair, host ID, and network key. The [register codec](../pulsar_dmm.py) handles framing and the [pairing module](../touch_plus_pairing.py) uses the installed `cryptography` package for X25519 and AES-CCM.
 
 ### Live verification
 
 The first live DMM connection completed the public-key read and timed out waiting for the `0x1d` reply. At that point the radio program dropped back to scanning after eight consecutive missed replies. The successful retry kept polling through gaps once the controller had replied. The controller acknowledged the secure write, and the saved bond passed a read-back check with `confirmed` set to `true` and file mode `0600`.
 
-The confirmed bond is stored on the Frame at `~/.local/state/nice-touch/right-touch-plus.bond.json`. The SteamVR log subsequently recorded successful programming of the stock Roy image and `steamvr.service` was active. A software peer test also checked the exchange and rejection of malformed keys and frames. Pairing on the left controller remains unverified. This tool runs DMM through bond acknowledgement and writes the bond file. [The Pulsar host](docs/pulsar-host.md) uses that bond for the normal connection and controller input. Delivery of controller input to SteamVR is not implemented.
+The confirmed bond is stored on the Frame at `~/.local/state/nice-touch/right-touch-plus.bond.json`. The SteamVR log subsequently recorded successful programming of the stock Roy image and `steamvr.service` was active. A software peer test also checked the exchange and rejection of malformed keys and frames. Pairing on the left controller remains unverified. This tool runs DMM through bond acknowledgement and writes the bond file. [The Pulsar host](pulsar-host.md) uses that bond for the normal connection and controller input. Delivery of controller input to SteamVR is not implemented.
 
 ### Run on the Frame
 
-Run from the checkout on the Frame as `steamos`. The commands use Python 3 with dependencies from [`requirements.txt`](requirements.txt), Clang with the `arm-none-eabi` target, `ld.lld`, OpenOCD with `linuxgpiod`, `flock`, and the SteamVR user service. If `cryptography` is missing, install the requirements in a virtual environment and run the commands with that Python.
+Run from the checkout on the Frame as `steamos`. The commands use Python 3 with dependencies from [`requirements.txt`](../requirements.txt), Clang with the `arm-none-eabi` target, `ld.lld`, OpenOCD with `linuxgpiod`, `flock`, and the SteamVR user service. If `cryptography` is missing, install the requirements in a virtual environment and run the commands with that Python.
 
 Put the controller into pairing mode during the capture. Use the printed 64-bit controller ID in the follow-up command and put the controller into pairing mode again if needed. Choose a new bond output path.
 
@@ -88,4 +88,4 @@ bash roy/with-radio.sh python3 -m roy.pair CONTROLLER_ID --bond touch-plus.bond.
 
 Run the second command while the selected controller is in pairing mode. Use `--probe` in place of `--bond touch-plus.bond.json` to test the device-management link without writing a bond. If a pairing write loses its reply, the bond file retains the generated keys with `confirmed` set to `false`.
 
-[`with-radio.sh`](roy/with-radio.sh) serializes access, temporarily masks and stops `steamvr.service`, and restores the service afterward if it was running. Both radio entry points reset Roy when they finish. The temporary program also issues a reset after about two minutes if it keeps running without host cleanup. Check the Frame with `systemctl --user is-active steamvr.service`. If a hard interruption left the temporary service mask in place, use `systemctl --user unmask --runtime steamvr.service` followed by `systemctl --user start steamvr.service`.
+[`with-radio.sh`](../roy/with-radio.sh) serializes access, temporarily masks and stops `steamvr.service`, and restores the service afterward if it was running. Both radio entry points reset Roy when they finish. The temporary program also issues a reset after about two minutes if it keeps running without host cleanup. Check the Frame with `systemctl --user is-active steamvr.service`. If a hard interruption left the temporary service mask in place, use `systemctl --user unmask --runtime steamvr.service` followed by `systemctl --user start steamvr.service`.
