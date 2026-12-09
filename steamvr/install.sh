@@ -14,7 +14,8 @@ case ${1-} in
     '') make -C "$repo" all ;;
     --prebuilt)
         for path in build/{nice-touch,nice-touch-service,nice-touch-ctl,nice-touch-vr,nice-touch-pair,nice-touch-bindings} \
-            build/{host.elf,host-spi.elf,listen.elf} steamvr/nice_touch/bin/linuxarm64/driver_nice_touch.so; do
+            build/{host.elf,host-spi.elf,listen.elf,stock-wake.elf} roy/swd.cfg \
+            steamvr/nice_touch/bin/linuxarm64/driver_nice_touch.so; do
             [[ -f "$repo/$path" ]] || { echo "missing release file: $path" >&2; exit 1; }
         done
         ;;

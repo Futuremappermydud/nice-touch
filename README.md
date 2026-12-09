@@ -59,6 +59,6 @@ curl -fsSL https://raw.githubusercontent.com/Futuremappermydud/nice-touch/main/i
 
 The installer puts Nice Touch in `~/.local/share/nice-touch` and registers the driver, service, and Steam launcher for your user. Updates replace that managed directory. Keep pairing files in `~/.local/state/nice-touch`. If you previously installed from a source checkout at `~/nice-touch`, run `bash ~/nice-touch/steamvr/uninstall.sh` before switching to release builds. Restart SteamVR when the installer finishes.
 
-The prebuilt app uses the Frame’s GTK 4, OpenSSL, and zlib libraries. Automatic controller switching also needs Python with `cryptography`. The release includes the compiled Roy wake probe.
+The prebuilt app uses the Frame’s GTK 4, OpenSSL, and zlib libraries. The release includes the compiled Roy firmware and wake probe, so nothing needs Python.
 
 To unregister a release install, run `bash ~/.local/share/nice-touch/steamvr/uninstall.sh` and restart SteamVR.

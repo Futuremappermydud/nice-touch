@@ -27,7 +27,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential clang lld pkg-config libgtk-4-dev nlohmann-json3-dev \
-            libssl-dev zlib1g-dev python3-cryptography
+            libssl-dev zlib1g-dev
 
       - name: Fetch OpenVR headers
         run: |
@@ -41,12 +41,6 @@ jobs:
         run: |
           make -j"$(nproc)" OPENVR_INCLUDE="$RUNNER_TEMP/openvr" all check
           /usr/bin/python3 -m compileall -q pulsar roy tracking quest
-          /usr/bin/python3 - <<'PY'
-          from pathlib import Path
-          from roy.wake_probe_bridge import build
-
-          build(Path("build"))
-          PY
           bash -n install.sh
           bash -n roy/capture.sh
           bash -n steamvr/install.sh
@@ -56,14 +50,11 @@ jobs:
         run: |
           tar -czf "$RUNNER_TEMP/nice-touch-linux-arm64.tar.gz" \
             build/{nice-touch,nice-touch-service,nice-touch-ctl,nice-touch-vr,nice-touch-pair,nice-touch-bindings} \
-            build/{host.elf,host-spi.elf,listen.elf,stock_probe.elf} \
+            build/{host.elf,host-spi.elf,listen.elf,stock-wake.elf} \
             steamvr/{install.sh,uninstall.sh,nice-touch.service} \
             steamvr/nice_touch/{bin/linuxarm64/driver_nice_touch.so,driver.vrdrivermanifest,resources} \
             ui/{nice-touch.desktop.in,nice-touch.png} \
-            pulsar/{__init__.py,link.py,touch_input.py} \
-            roy/{__init__.py,host.py,openocd.py,spi.py,stock_probe.py,stock_timeslots.py,wake_probe_bridge.py} \
-            roy/{capture.sh,capture.py,with-radio.sh} \
-            roy/{stock_probe.c,stock_probe.ld,swd.cfg} requirements.txt
+            roy/swd.cfg
 
       - name: Save the release archive
         if: github.ref_type == 'tag'
