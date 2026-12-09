@@ -1,5 +1,4 @@
-// Controller state that service/nice_touch_service.py publishes in /dev/shm.
-// Keep in sync with STATE_FORMAT in service/nice_touch_service.py.
+// Controller state that the Nice Touch service publishes in /dev/shm.
 #pragma once
 
 #include <cstddef>
@@ -12,6 +11,9 @@ constexpr uint32_t kStateMagic = 0x3153544e;  // "NTS1"
 enum StateFlags : uint32_t {
     kConnected = 1u << 0,          // the controller's uplink arrived recently
     kOrientationValid = 1u << 1,   // the IMU filter has converged
+    // Roy runs Valve's stock firmware, so Frame controllers may connect: driver_cv must be the
+    // one to create the shared XRService controller queues (docs/stock-roy-coexistence-handoff.md).
+    kRoyShared = 1u << 2,
 };
 
 enum Buttons : uint32_t {
@@ -21,6 +23,7 @@ enum Buttons : uint32_t {
     kButtonSystem = 1u << 3,
 };
 
+// Used by both the touch and proximity masks.
 enum Touches : uint32_t {
     kTouchA = 1u << 0,
     kTouchB = 1u << 1,
@@ -29,6 +32,27 @@ enum Touches : uint32_t {
     kTouchTrigger = 1u << 4,
     kTouchGrip = 1u << 5,
 };
+
+// Datagram sent by the SteamVR driver to the service's haptics socket.
+struct HapticEvent {
+    uint64_t serial;
+    double issued;
+    float duration;
+    float amplitude;
+};
+static_assert(sizeof(HapticEvent) == 24);
+
+// One IMU sample as the controller sent it.
+struct ImuRecord {
+    double time;        // CLOCK_MONOTONIC seconds
+    float accel[3];     // controller frame, m/s^2 (raw, includes gravity)
+    float gyro[3];      // controller frame, rad/s (raw, not bias-corrected)
+    uint32_t timestamp; // controller microseconds
+    uint32_t reserved;
+};
+static_assert(sizeof(ImuRecord) == 40);
+
+constexpr uint32_t kImuRing = 32;
 
 // Little-endian. The service rewrites the whole block at once. checksum is the
 // CRC-32 (zlib) of the block with checksum set to zero; readers drop blocks that fail it.
@@ -53,7 +77,11 @@ struct SharedState {
     float accel[3];          // newest IMU sample, controller frame, m/s^2 (raw, includes gravity)
     float gyro[3];           // newest IMU sample, controller frame, rad/s (raw, not bias-corrected)
     uint32_t imu_timestamp;  // controller microseconds of that sample; changes with each new sample
+    uint32_t proximity;     // zero in blocks from publishers that predate proximity support
+    // Every IMU sample: imu_written counts samples ever written; sample n is imu[n % kImuRing].
+    uint32_t imu_written;
     uint32_t reserved;
+    ImuRecord imu[kImuRing];
 };
 
 static_assert(offsetof(SharedState, sample_time) == 32);
@@ -61,6 +89,8 @@ static_assert(offsetof(SharedState, orientation) == 48);
 static_assert(offsetof(SharedState, trigger) == 76);
 static_assert(offsetof(SharedState, serial) == 96);
 static_assert(offsetof(SharedState, accel) == 104);
-static_assert(sizeof(SharedState) == 136);
+static_assert(offsetof(SharedState, proximity) == 132);
+static_assert(offsetof(SharedState, imu) == 144);
+static_assert(sizeof(SharedState) == 144 + 40 * kImuRing);
 
 }  // namespace nice_touch

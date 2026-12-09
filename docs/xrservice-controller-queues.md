@@ -37,6 +37,8 @@ All three queues are **created by driver_cv** (vrserver) through the public `IVR
 
 `u32 id`, `u32` (unused), `f64 time`, `f64 quat[4]`, `f64 pos[3]`, `f64 vel[3]`, `f64 angvel[3]`, `f64 accel[3]`. In one example the quaternion norm is 1.000, the position is about 0.5 m from the origin, and the acceleration is about (1.6, 3.5, 8.8).
 
+The quaternion is stored as `w, x, y, z`. The stock queue reader maps world positions, velocities, and orientations to SteamVR by rotating 180° about X. Angular velocity is expressed in controller coordinates.
+
 ## LED exposure timing
 
 XRService calls back into driver_cv through `libArcturusPerception.so` (`PE_XRIPCClient.cpp:819 processClientFunction`, which has debug info). The handler in driver_cv is at `0xd5808` → `0xd5770`. It converts two times to the host clock (`t − offset`) and **broadcasts** them to every controller's `ITrackedControllerLedControl` (a vector at `this+0x8a8`, method 0 at `0xceb08` → `0xfab80`).
@@ -62,8 +64,8 @@ The JSON text in the event block is not enough. Before copying the JSON and rele
 
 Without the sizes, XRService reads 0 bytes and logs `{"default": {}, "onboard": {}}`, followed by `Key plus_z or plus_x or position not present in onboard controller config`.
 
-With them, `steamvr/src/xr_feed.cpp` gets the Touch Plus through: `Processed controller config for controller 1`, `Received first IMU sample`, `Trying to track first LED frame`. XRService then logs `Couldn't find any neighbor for pair {i, j}` / `for index i` for our 8-LED model; this is not yet understood.
+With them, `steamvr/src/xr_feed.cpp` gets the Touch Plus through controller registration. On Dec. 8, once the LED phase lock was active, XRService matched all eight LEDs and returned fresh 6DoF poses. The driver publishes these poses while they are fresh and falls back to the elbow model otherwise. The `driver_nice_touch.constellationTracking` SteamVR setting controls the optical feed, which defaults to enabled for the right controller.
 
-The disconnect event type is 0 (`WriteConnectionOrDisconnectionInBQ(id, 0)`); XRService logs it as `Disconnection`.
+The disconnect event type is 0 (`WriteConnectionOrDisconnectionInBQ(id, 0)`); XRService logs it as `Disconnection`. The driver keeps the queues open across radio reconnects and sends disconnect and connect events on the same handles. Destroying and then recreating the queues while XRService was running left it holding the old queues, and controller registration failed with `InvalidHandle`.
 
 `IVRBlockQueue` must be declared outside an anonymous namespace. Otherwise GCC devirtualizes calls on the abstract class into `__cxa_pure_virtual`, which aborts vrserver; that was the cause of the earlier crashes.

@@ -205,7 +205,12 @@
 			]
 		}
 	},
-	"controller_type": "oculus_touch",
+	"controller_type": "nice_touch",
 	"description": "Default mapping for Oculus Touch controllers into the legacy interface.",
-	"name": "Oculus Touch Legacy Bindings"
+	"name": "Oculus Touch Legacy Bindings",
+	"options": {
+		"simulated_controller_type": "oculus_touch",
+		"simulate_rendermodel": false,
+		"simulate_hmd": false
+	}
 }

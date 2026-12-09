@@ -1,24 +1,28 @@
 // SteamVR driver for a Quest 3 Touch Plus controller hosted by the Frame's Roy radio.
 //
-// service/nice_touch_service.py runs the radio and publishes input and IMU orientation
+// The Nice Touch service runs the radio and publishes input and IMU orientation
 // in shared memory (shared_state.h). This driver exposes that as an
-// oculus_touch controller. Touch Plus has no position source here, so the
-// position comes from an elbow model anchored to the headset, and yaw is
-// aligned to the headset at connection and whenever the system button is held.
+// Touch-compatible controller. XRService provides optical poses for both
+// controllers, with a headset-anchored elbow model as the fallback.
 
 #include <openvr_driver.h>
 
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
+#include <memory>
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <sstream>
@@ -28,6 +32,7 @@
 
 #include "exposure_tap.h"
 #include "qtap.h"
+#include "queue_share.h"
 #include "shared_state.h"
 #include "xr_feed.h"
 
@@ -39,11 +44,18 @@ namespace {
 constexpr const char *kSection = "driver_nice_touch";
 constexpr double kStaleSeconds = 0.5;      // treat the controller as gone after this
 constexpr double kServiceDeadSeconds = 3.0;
-// Experimental: feed the controller to XRService's tracker while this file exists at driver load.
-constexpr const char *kXrFeedFlag = "/tmp/nice-touch-xrfeed";
-// Hardware ID sent with the config. Copied from the Frame's left controller; what XRService
-// does with it is unknown.
+constexpr double kXrPoseMaxAge = 0.1;
+// Quest 3's Touch Plus predictor rejects queries further than this past the sample.
+constexpr double kQuestMaxPredict = 0.2;
+// and limits the linear acceleration it extrapolates with to this magnitude (m/s^2).
+constexpr double kQuestMaxAcceleration = 140.0;
+constexpr double kGravity = 9.80665;
+// IMU samples handed to XRService per driver tick: Touch Plus sends one every ~2 ms.
+constexpr int kImuPushesPerTick = 2;
+// Hardware ID copied from a Frame controller. XRService receives the hand in
+// the config and routes each controller's data by its SteamVR device index.
 constexpr uint64_t kXrHwid = 0x1008010000030001ull;
+constexpr const char *kDeviceReport = "/dev/shm/nice-touch-devices.json";
 
 void Log(const char *format, ...) {
     char text[512];
@@ -77,6 +89,18 @@ struct Vec3 {
     double x = 0, y = 0, z = 0;
 };
 
+// Pose of SteamVR's right Touch Plus render model origin in IMU coordinates.
+// Derived by aligning the calibration's LED locations and normals to the
+// stock render mesh, then subtracting the calibration's IMU position.
+constexpr HmdQuaternion_t kRightImuFromRenderRotation{0.90382423, 0.27627896, -0.30992214, 0.10353727};
+constexpr Vec3 kRightImuFromRenderTranslation{0.04509, 0.04001, -0.01954};
+// The left tracking geometry and render model mirror the right across X.
+constexpr HmdQuaternion_t kLeftImuFromRenderRotation{
+    kRightImuFromRenderRotation.w, kRightImuFromRenderRotation.x,
+    -kRightImuFromRenderRotation.y, -kRightImuFromRenderRotation.z};
+constexpr Vec3 kLeftImuFromRenderTranslation{
+    -kRightImuFromRenderTranslation.x, kRightImuFromRenderTranslation.y, kRightImuFromRenderTranslation.z};
+
 Quat Multiply(const Quat &a, const Quat &b) {
     return {a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
             a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
@@ -95,6 +119,18 @@ Quat YawRotation(double angle) { return {std::cos(angle / 2), 0, std::sin(angle 
 
 // Heading of a direction, as the rotation about +Y that takes -Z onto it.
 double Heading(const Vec3 &forward) { return std::atan2(-forward.x, -forward.z); }
+
+double Norm(const Vec3 &v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); }
+
+// Quest 3's motion-scaled controller predictor (docs/quest-prediction.md): the
+// weights its position-enabled branch gives velocity and acceleration after an
+// effective time h.
+double QuestVelocityWeight(double h) {
+    return h < 0.026 ? 0.9879 * h : -0.002239 + 1.142 * h - 2.616 * h * h;
+}
+double QuestAccelerationWeight(double h) {
+    return h < 0.026 ? 0.49915 * h * h : 0.0002635 + 0.00226 * h + 0.02242 * h * h;
+}
 
 // Text of a file under this driver's resources directory, or "" if it cannot be read.
 std::string ReadResource(const char *relative) {
@@ -172,13 +208,18 @@ struct ArmModel {
 class TouchPlusController : public ITrackedDeviceServerDriver {
 public:
     TouchPlusController(bool right, uint64_t serial, ArmModel arm, double recenter_hold, std::string xr_config)
-        : right_(right), arm_(arm), recenter_hold_(recenter_hold), xr_config_(std::move(xr_config)) {
+        : serial_id_(serial), right_(right), arm_(arm), recenter_hold_(recenter_hold),
+          xr_config_(std::move(xr_config)) {
         char text[64];
         snprintf(text, sizeof(text), "TouchPlus-%016llx", static_cast<unsigned long long>(serial));
         serial_ = text;
     }
 
     const char *Serial() const { return serial_.c_str(); }
+    uint64_t SerialId() const { return serial_id_; }
+    bool OwnsHaptic(const VREvent_HapticVibration_t &event) const {
+        return haptic_ != k_ulInvalidInputComponentHandle && event.componentHandle == haptic_;
+    }
 
     EVRInitError Activate(uint32_t object_id) override {
         object_id_ = object_id;
@@ -191,7 +232,7 @@ public:
         VRProperties()->SetStringProperty(props, Prop_SerialNumber_String, serial_.c_str());
         VRProperties()->SetStringProperty(props, Prop_RenderModelName_String,
                                           right_ ? "oculus_quest_plus_controller_right" : "oculus_quest_plus_controller_left");
-        VRProperties()->SetStringProperty(props, Prop_ControllerType_String, "oculus_touch");
+        VRProperties()->SetStringProperty(props, Prop_ControllerType_String, "nice_touch");
         VRProperties()->SetStringProperty(props, Prop_InputProfilePath_String, "{nice_touch}/input/touch_plus_profile.json");
         VRProperties()->SetStringProperty(props, Prop_RegisteredDeviceType_String,
                                           (std::string("nice_touch/touch_plus_") + side).c_str());
@@ -204,12 +245,14 @@ public:
         VRProperties()->SetBoolProperty(props, Prop_Identifiable_Bool, false);
 
         IVRDriverInput *input = VRDriverInput();
-        input->CreateBooleanComponent(props, "/input/a/click", &a_click_);
-        input->CreateBooleanComponent(props, "/input/a/touch", &a_touch_);
-        input->CreateBooleanComponent(props, "/input/b/click", &b_click_);
-        input->CreateBooleanComponent(props, "/input/b/touch", &b_touch_);
+        input->CreateBooleanComponent(props, right_ ? "/input/a/click" : "/input/x/click", &a_click_);
+        input->CreateBooleanComponent(props, right_ ? "/input/a/touch" : "/input/x/touch", &a_touch_);
+        input->CreateBooleanComponent(props, right_ ? "/input/b/click" : "/input/y/click", &b_click_);
+        input->CreateBooleanComponent(props, right_ ? "/input/b/touch" : "/input/y/touch", &b_touch_);
         input->CreateBooleanComponent(props, "/input/system/click", &system_click_);
         input->CreateBooleanComponent(props, "/input/system/touch", &system_touch_);
+        input->CreateBooleanComponent(props, "/input/dashboard/click", &dashboard_click_);
+        input->CreateBooleanComponent(props, "/input/screenshot/click", &screenshot_click_);
         input->CreateBooleanComponent(props, "/input/joystick/click", &stick_click_);
         input->CreateBooleanComponent(props, "/input/joystick/touch", &stick_touch_);
         input->CreateScalarComponent(props, "/input/joystick/x", &stick_x_, VRScalarType_Absolute, VRScalarUnits_NormalizedTwoSided);
@@ -220,13 +263,27 @@ public:
         input->CreateScalarComponent(props, "/input/grip/value", &grip_value_, VRScalarType_Absolute, VRScalarUnits_NormalizedOneSided);
         input->CreateBooleanComponent(props, "/input/grip/touch", &grip_touch_);
         input->CreateBooleanComponent(props, "/input/thumbrest/touch", &thumbrest_touch_);
+        for (auto &source : proximity_) {
+            const char *path = right_ ? source.right_path : source.left_path;
+            EVRInputError error = input->CreateBooleanComponent(props, path, &source.handle);
+            if (error != VRInputError_None) {
+                source.handle = k_ulInvalidInputComponentHandle;
+                Log("nice_touch: could not create %s (%d)\n", path, error);
+            }
+        }
         input->CreateHapticComponent(props, "/output/haptic", &haptic_);
         Log("nice_touch: activated %s as device %u\n", serial_.c_str(), object_id);
         return VRInitError_None;
     }
 
     void Deactivate() override {
+        haptic_ = k_ulInvalidInputComponentHandle;
         feed_.Abandon();
+        had_input_ = false;
+        system_down_ = false;
+        menu_used_trigger_ = false;
+        dashboard_until_ = 0;
+        screenshot_until_ = 0;
         object_id_ = k_unTrackedDeviceIndexInvalid;
     }
     void EnterStandby() override {}
@@ -241,7 +298,8 @@ public:
 
     void Recenter() { recenter_requested_ = true; }
 
-    void Update(const SharedState *state, double now) {
+    void Update(const SharedState *state, double now, bool trigger_down,
+                bool either_trigger_down, bool trigger_pressed) {
         if (object_id_ == k_unTrackedDeviceIndexInvalid) return;
         bool connected = state && (state->flags & kConnected) && now - state->sample_time < kStaleSeconds;
         bool oriented = connected && (state->flags & kOrientationValid);
@@ -255,7 +313,53 @@ public:
         pose.willDriftInYaw = true;
         pose.shouldApplyHeadModel = false;
 
-        if (oriented) {
+        if (connected) {
+            FeedXr(*state, now);
+        } else if (feed_.Connected()) {
+            optical_pose_ = {};
+            if (now >= next_event_retry_) {
+                next_event_retry_ = now + 0.25;
+                feed_.SetConnected(false);
+            }
+        }
+        bool optical = connected && ApplyOpticalPose(pose, now);
+        if (!connected || !oriented) has_hold_ = false;
+        if (optical && oriented) {
+            // Remember where XRService last saw the controller, and the turn from the
+            // IMU's orientation onto the optical one, to hold the pose if tracking drops.
+            Quat sensor{state->orientation[0], state->orientation[1], state->orientation[2], state->orientation[3]};
+            Quat seen{pose.qRotation.w, pose.qRotation.x, pose.qRotation.y, pose.qRotation.z};
+            hold_offset_ = Multiply(seen, {sensor.w, -sensor.x, -sensor.y, -sensor.z});
+            for (int i = 0; i < 3; ++i) hold_position_[i] = pose.vecPosition[i];
+            has_hold_ = true;
+        }
+        bool held = oriented && !optical && has_hold_;
+        if (optical != was_optical_) {
+            if (optical) {
+                Log("nice_touch: publishing XRService pose for %s at %.3f %.3f %.3f\n",
+                    serial_.c_str(), pose.vecPosition[0], pose.vecPosition[1], pose.vecPosition[2]);
+            } else {
+                Log("nice_touch: XRService pose expired for %s%s\n", serial_.c_str(),
+                    held ? ", holding its last position" : "");
+            }
+            was_optical_ = optical;
+        }
+        if (held) {
+            // Like Quest when it loses a controller's LEDs: hold the last optical
+            // position and keep turning it with the IMU.
+            Quat sensor{state->orientation[0], state->orientation[1], state->orientation[2], state->orientation[3]};
+            Quat rotation = Multiply(hold_offset_, sensor);
+            pose.qRotation = {rotation.w, rotation.x, rotation.y, rotation.z};
+            for (int i = 0; i < 3; ++i) pose.vecPosition[i] = hold_position_[i];
+            // Quest's predictor with no linear velocity: rotation scaled by min(1, 2.75 |w|).
+            Vec3 omega = Rotate(hold_offset_, {state->angular_velocity[0], state->angular_velocity[1], state->angular_velocity[2]});
+            double scale = std::min(1.0, 2.75 * Norm(omega));
+            pose.vecAngularVelocity[0] = omega.x * scale;
+            pose.vecAngularVelocity[1] = omega.y * scale;
+            pose.vecAngularVelocity[2] = omega.z * scale;
+            pose.poseTimeOffset = state->sample_time - now;
+            pose.willDriftInYaw = false;
+        } else if (oriented && !optical) {
             Quat sensor{state->orientation[0], state->orientation[1], state->orientation[2], state->orientation[3]};
             TrackedDevicePose_t hmd{};
             VRServerDriverHost()->GetRawTrackedDevicePoses(0, &hmd, 1);
@@ -295,15 +399,36 @@ public:
             // The sample is older than now; SteamVR extrapolates it forward with the angular velocity.
             pose.poseTimeOffset = state->sample_time - now;
         }
-        was_oriented_ = oriented;
+        if (pose.poseIsValid) {
+            // SteamVR predicts the IMU pose before applying the local transform.
+            pose.qDriverFromHeadRotation = right_ ? kRightImuFromRenderRotation : kLeftImuFromRenderRotation;
+            const Vec3 &translation = right_ ? kRightImuFromRenderTranslation : kLeftImuFromRenderTranslation;
+            pose.vecDriverFromHeadTranslation[0] = translation.x;
+            pose.vecDriverFromHeadTranslation[1] = translation.y;
+            pose.vecDriverFromHeadTranslation[2] = translation.z;
+        }
+        was_oriented_ = oriented && !optical && !held;
         {
             std::lock_guard<std::mutex> lock(pose_mutex_);
             pose_ = pose;
         }
         VRServerDriverHost()->TrackedDevicePoseUpdated(object_id_, pose, sizeof(pose));
 
-        if (connected) UpdateInput(*state, now);
-        if (connected) FeedXr(*state, now);
+        if (connected) {
+            UpdateInput(*state, now, trigger_down);
+            UpdateSystemShortcuts(state->buttons & kButtonSystem, either_trigger_down, trigger_pressed, now);
+        } else if (had_input_) {
+            SharedState released{};
+            released.sample_time = now;
+            UpdateInput(released, now, false);
+            menu_used_trigger_ = false;
+            dashboard_until_ = 0;
+            screenshot_until_ = 0;
+            VRDriverInput()->UpdateBooleanComponent(dashboard_click_, false, 0);
+            VRDriverInput()->UpdateBooleanComponent(screenshot_click_, false, 0);
+        }
+        system_down_ = connected && (state->buttons & kButtonSystem);
+        had_input_ = connected;
         PropertyContainerHandle_t props = VRProperties()->TrackedDeviceToPropertyContainer(object_id_);
         if (connected && state->battery <= 100 && state->battery != battery_) {
             battery_ = state->battery;
@@ -315,58 +440,186 @@ private:
     // Runs on the driver's update thread: the block-queue calls must stay off vrserver's main thread.
     void FeedXr(const SharedState &state, double now) {
         if (!feed_.Running()) {
-            if (xr_config_.empty() || feed_tried_) return;
-            feed_tried_ = true;
-            XrLog("nice_touch: starting xrservice feed for device %u\n", object_id_);
-            feed_.Start(object_id_, kXrHwid, xr_config_);
-            return;
+            if (xr_config_.empty() || now < next_feed_start_) return;
+            next_feed_start_ = now + 1.0;
+            if (!feed_.Start(object_id_, kXrHwid, xr_config_, state.flags & kRoyShared)) return;
+            last_imu_timestamp_ = state.imu_timestamp - 1;
+            imu_next_ = state.imu_written ? state.imu_written - 1 : 0;
+        } else if (!feed_.Connected()) {
+            if (now < next_event_retry_) return;
+            next_event_retry_ = now + 0.25;
+            if (!feed_.SetConnected(true)) return;
+            last_imu_timestamp_ = state.imu_timestamp - 1;
+            imu_next_ = state.imu_written ? state.imu_written - 1 : 0;
         }
-        if (access("/tmp/nice-touch-xrconfig", F_OK) == 0) {
+        const char *config_path = right_ ? "/tmp/nice-touch-xrconfig" : "/tmp/nice-touch-xrconfig-left";
+        if (access(config_path, F_OK) == 0) {
             // Diagnostic: resend the connect event with this config.
-            std::ifstream file("/tmp/nice-touch-xrconfig");
+            std::ifstream file(config_path);
             std::stringstream text;
             text << file.rdbuf();
-            unlink("/tmp/nice-touch-xrconfig");
+            unlink(config_path);
             feed_.Resend(text.str());
         }
-        if (state.imu_timestamp != last_imu_timestamp_) {
+        if (state.imu_written) {
+            PushImuRing(state);
+        } else if (state.imu_timestamp != last_imu_timestamp_) {
+            // A service without the IMU ring: only the newest sample.
             last_imu_timestamp_ = state.imu_timestamp;
             feed_.PushImu(state.sample_time + MonotonicToRaw(), state.accel, state.gyro);
         }
-        if (now >= next_pose_log_) {
-            next_pose_log_ = now + 2.0;
-            XrPose p{};
-            if (feed_.ReadPose(&p)) {
-                Log("nice_touch: xrservice pose t=%.4f (age %.3f) q=%.3f %.3f %.3f %.3f p=%.3f %.3f %.3f\n", p.time,
-                    now + MonotonicToRaw() - p.time, p.q[0], p.q[1], p.q[2], p.q[3], p.position[0], p.position[1],
-                    p.position[2]);
-            } else {
-                Log("nice_touch: no xrservice pose yet\n");
-            }
+        XrPose latest{};
+        if (feed_.ReadPose(&latest)) optical_pose_ = latest;
+    }
+
+    // Hands XRService every IMU sample in order. The data queue is only four blocks
+    // deep, so a few go each tick (2 ms) rather than a whole batch at once.
+    void PushImuRing(const SharedState &state) {
+        uint32_t written = state.imu_written;
+        if (written < imu_next_) imu_next_ = written;  // the service restarted
+        if (written - imu_next_ > kImuRing) imu_next_ = written - kImuRing;
+        for (int pushed = 0; imu_next_ != written && pushed < kImuPushesPerTick; ++imu_next_) {
+            const ImuRecord &record = state.imu[imu_next_ % kImuRing];
+            if (!(record.time > last_imu_time_)) continue;
+            last_imu_time_ = record.time;
+            feed_.PushImu(record.time + MonotonicToRaw(), record.accel, record.gyro);
+            ++pushed;
         }
     }
 
-    void UpdateInput(const SharedState &state, double now) {
+    bool ApplyOpticalPose(DriverPose_t &pose, double now) {
+        const XrPose &xr = optical_pose_;
+        double age = now + MonotonicToRaw() - xr.time;
+        if (!feed_.Connected() || !std::isfinite(age) || age < -0.02 || age > kXrPoseMaxAge) return false;
+        for (int i = 0; i < 3; ++i) {
+            if (!std::isfinite(xr.position[i]) || !std::isfinite(xr.velocity[i]) ||
+                !std::isfinite(xr.angular_velocity[i]) || !std::isfinite(xr.acceleration[i])) return false;
+        }
+        const double *q = xr.q;
+        double norm = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+        if (!std::isfinite(norm) || norm < 0.9 || norm > 1.1) return false;
+
+        // driver_cv's queue reader maps XRService world to SteamVR with a
+        // 180-degree rotation about +X. The angular rate is in the body frame.
+        pose.qRotation = {-q[1] / norm, q[0] / norm, -q[3] / norm, q[2] / norm};
+        Vec3 velocity{xr.velocity[0], -xr.velocity[1], -xr.velocity[2]};
+        Vec3 omega{xr.angular_velocity[0], xr.angular_velocity[1], xr.angular_velocity[2]};
+        Vec3 acceleration = KinematicAcceleration(xr, norm);
+        double magnitude = Norm(acceleration);
+        if (magnitude > kQuestMaxAcceleration) {
+            double scale = kQuestMaxAcceleration / magnitude;
+            acceleration = {acceleration.x * scale, acceleration.y * scale, acceleration.z * scale};
+        }
+        for (int i = 0; i < 3; ++i) pose.vecPosition[i] = (i == 0 ? 1.0 : -1.0) * xr.position[i];
+
+        // SteamVR extrapolates linearly from the sample to the time it is asked for.
+        // Quest instead slows the extrapolation when the controller is nearly still and
+        // bends it off at long horizons. Give SteamVR the rates that land on Quest's
+        // prediction at the horizon SteamVR will use: the sample's age plus its lead.
+        double dt = age + PredictionLead();
+        double scale = std::min(1.0, 2.75 * (Norm(omega) + 5 * Norm(velocity)));
+        Vec3 linear{}, angular{};
+        if (dt <= kQuestMaxPredict) {
+            // The rotation increment exp(omega * scale * dt) is linear in dt, so it is exact at any horizon.
+            angular = {omega.x * scale, omega.y * scale, omega.z * scale};
+            double h = scale * std::max(dt, 1e-3);
+            double wv = QuestVelocityWeight(h) / std::max(dt, 1e-3);
+            double wa = QuestAccelerationWeight(h) / std::max(dt, 1e-3);
+            linear = {velocity.x * wv + acceleration.x * wa, velocity.y * wv + acceleration.y * wa,
+                      velocity.z * wv + acceleration.z * wa};
+        }
+        // Past Quest's 200 ms limit the rates stay zero: hold the sample's pose.
+        pose.vecVelocity[0] = linear.x;
+        pose.vecVelocity[1] = linear.y;
+        pose.vecVelocity[2] = linear.z;
+        pose.vecAngularVelocity[0] = angular.x;
+        pose.vecAngularVelocity[1] = angular.y;
+        pose.vecAngularVelocity[2] = angular.z;
+        pose.poseTimeOffset = -age;
+        pose.poseIsValid = true;
+        pose.result = TrackingResult_Running_OK;
+        pose.willDriftInYaw = false;
+
+        if (now >= next_prediction_log_) {
+            next_prediction_log_ = now + 2.0;
+            Vec3 raw{xr.acceleration[0], xr.acceleration[1], xr.acceleration[2]};
+            Quat orientation{q[0] / norm, q[1] / norm, q[2] / norm, q[3] / norm};
+            Vec3 world = Rotate(orientation, raw);
+            Log("nice_touch: %s prediction dt %.4f (lead %.4f) scale %.3f |v| %.3f |w| %.3f "
+                "accel raw %.2f %.2f %.2f |%.2f| rotated %.2f %.2f %.2f kinematic %.2f %.2f %.2f\n",
+                serial_.c_str(), dt, PredictionLead(), scale, Norm(velocity), Norm(omega), raw.x, raw.y, raw.z,
+                Norm(raw), world.x, world.y, world.z, acceleration.x, acceleration.y, acceleration.z);
+        }
+        return true;
+    }
+
+    // XRService reports the accelerometer's specific force, gravity included, in
+    // the controller's frame. Quest extrapolates with the acceleration of the
+    // motion itself. Rotate it into XRService world, take gravity off, and map
+    // it to SteamVR like the velocity.
+    static Vec3 KinematicAcceleration(const XrPose &xr, double norm) {
+        Quat orientation{xr.q[0] / norm, xr.q[1] / norm, xr.q[2] / norm, xr.q[3] / norm};
+        Vec3 world = Rotate(orientation, {xr.acceleration[0], xr.acceleration[1], xr.acceleration[2]});
+        world.y += kGravity;  // XRService world is -Y up: at rest the rotated reading is (0, -g, 0).
+        return {world.x, -world.y, -world.z};
+    }
+
+    // Seconds SteamVR predicts ahead of the newest pose: the compositor's
+    // running start before vsync, one frame, then vsync to photons.
+    double PredictionLead() {
+        if (prediction_lead_ > 0) return prediction_lead_;
+        PropertyContainerHandle_t hmd = VRProperties()->TrackedDeviceToPropertyContainer(k_unTrackedDeviceIndex_Hmd);
+        ETrackedPropertyError err = TrackedProp_Success;
+        float frequency = VRProperties()->GetFloatProperty(hmd, Prop_DisplayFrequency_Float, &err);
+        if (err != TrackedProp_Success || !(frequency > 10)) return 0.03;
+        float photons = VRProperties()->GetFloatProperty(hmd, Prop_SecondsFromVsyncToPhotons_Float, &err);
+        if (err != TrackedProp_Success || !(photons >= 0 && photons < 0.1)) photons = 0;
+        prediction_lead_ = 0.003 + 1.0 / frequency + photons;
+        Log("nice_touch: prediction lead %.4f s (%.1f Hz, vsync to photons %.4f s)\n", prediction_lead_, frequency,
+            photons);
+        return prediction_lead_;
+    }
+
+    void UpdateSystemShortcuts(bool system, bool either_trigger_down, bool trigger_pressed, double now) {
+        // Keep synthetic clicks visible across SteamVR input updates.
+        constexpr double kShortcutClickSeconds = 0.05;
+        if (system && trigger_pressed) screenshot_until_ = now + kShortcutClickSeconds;
+        // Wait for release so a trigger press can cancel the dashboard toggle.
+        if (system || system_down_) menu_used_trigger_ |= either_trigger_down;
+        if (system && !system_down_) dashboard_until_ = 0;
+        if (!system && system_down_) {
+            if (!menu_used_trigger_) dashboard_until_ = now + kShortcutClickSeconds;
+            menu_used_trigger_ = false;
+        }
+        VRDriverInput()->UpdateBooleanComponent(dashboard_click_, now < dashboard_until_, 0);
+        VRDriverInput()->UpdateBooleanComponent(screenshot_click_, now < screenshot_until_, 0);
+    }
+
+    void UpdateInput(const SharedState &state, double now, bool trigger_down) {
         IVRDriverInput *input = VRDriverInput();
-        double age = now - state.sample_time;
+        double time_offset = state.sample_time - now;
         bool system = state.buttons & kButtonSystem;
-        input->UpdateBooleanComponent(a_click_, state.buttons & kButtonA, age);
-        input->UpdateBooleanComponent(a_touch_, (state.touches & kTouchA) || (state.buttons & kButtonA), age);
-        input->UpdateBooleanComponent(b_click_, state.buttons & kButtonB, age);
-        input->UpdateBooleanComponent(b_touch_, (state.touches & kTouchB) || (state.buttons & kButtonB), age);
-        input->UpdateBooleanComponent(system_click_, system, age);
-        input->UpdateBooleanComponent(system_touch_, system, age);
-        input->UpdateBooleanComponent(stick_click_, state.buttons & kButtonStick, age);
-        input->UpdateBooleanComponent(stick_touch_, (state.touches & kTouchStick) || (state.buttons & kButtonStick), age);
-        input->UpdateScalarComponent(stick_x_, state.stick_x, age);
-        input->UpdateScalarComponent(stick_y_, state.stick_y, age);
-        input->UpdateScalarComponent(trigger_value_, state.trigger, age);
-        trigger_down_ = trigger_down_ ? state.trigger > 0.7f : state.trigger > 0.85f;
-        input->UpdateBooleanComponent(trigger_click_, trigger_down_, age);
-        input->UpdateBooleanComponent(trigger_touch_, (state.touches & kTouchTrigger) || state.trigger > 0.05f, age);
-        input->UpdateScalarComponent(grip_value_, state.grip, age);
-        input->UpdateBooleanComponent(grip_touch_, (state.touches & kTouchGrip) || state.grip > 0.05f, age);
-        input->UpdateBooleanComponent(thumbrest_touch_, state.touches & kTouchThumbrest, age);
+        input->UpdateBooleanComponent(a_click_, state.buttons & kButtonA, time_offset);
+        input->UpdateBooleanComponent(a_touch_, (state.touches & kTouchA) || (state.buttons & kButtonA), time_offset);
+        input->UpdateBooleanComponent(b_click_, state.buttons & kButtonB, time_offset);
+        input->UpdateBooleanComponent(b_touch_, (state.touches & kTouchB) || (state.buttons & kButtonB), time_offset);
+        input->UpdateBooleanComponent(system_click_, system, time_offset);
+        input->UpdateBooleanComponent(system_touch_, system, time_offset);
+        input->UpdateBooleanComponent(stick_click_, state.buttons & kButtonStick, time_offset);
+        input->UpdateBooleanComponent(stick_touch_, (state.touches & kTouchStick) || (state.buttons & kButtonStick), time_offset);
+        input->UpdateScalarComponent(stick_x_, state.stick_x, time_offset);
+        input->UpdateScalarComponent(stick_y_, state.stick_y, time_offset);
+        input->UpdateScalarComponent(trigger_value_, state.trigger, time_offset);
+        input->UpdateBooleanComponent(trigger_click_, trigger_down, time_offset);
+        input->UpdateBooleanComponent(trigger_touch_, (state.touches & kTouchTrigger) || state.trigger > 0.05f, time_offset);
+        input->UpdateScalarComponent(grip_value_, state.grip, time_offset);
+        input->UpdateBooleanComponent(grip_touch_, (state.touches & kTouchGrip) || state.grip > 0.05f, time_offset);
+        input->UpdateBooleanComponent(thumbrest_touch_, state.touches & kTouchThumbrest, time_offset);
+        for (const auto &source : proximity_) {
+            if (source.handle != k_ulInvalidInputComponentHandle) {
+                input->UpdateBooleanComponent(source.handle, (state.proximity & source.bit) != 0, time_offset);
+            }
+        }
 
         if (system && !system_down_) system_since_ = now;
         if (system && !recentered_this_hold_ && now - system_since_ >= recenter_hold_) {
@@ -374,33 +627,60 @@ private:
             recentered_this_hold_ = true;
         }
         if (!system) recentered_this_hold_ = false;
-        system_down_ = system;
     }
 
+    uint64_t serial_id_;
     bool right_;
     ArmModel arm_;
     double recenter_hold_;
     std::string serial_;
     std::string xr_config_;
     XrFeed feed_;
-    bool feed_tried_ = false;
+    double next_feed_start_ = 0;
+    double next_event_retry_ = 0;
     uint32_t last_imu_timestamp_ = 0;
-    double next_pose_log_ = 0;
+    uint32_t imu_next_ = 0;      // next IMU ring sample to push
+    double last_imu_time_ = 0;   // time of the last sample pushed
+    XrPose optical_pose_{};
+    double prediction_lead_ = 0;
+    bool has_hold_ = false;
+    Quat hold_offset_;
+    double hold_position_[3] = {};
+    double next_prediction_log_ = 0;
+    bool was_optical_ = false;
     uint32_t object_id_ = k_unTrackedDeviceIndexInvalid;
     std::mutex pose_mutex_;
     DriverPose_t pose_{};
     Quat yaw_offset_;
     bool was_oriented_ = false;
+    bool had_input_ = false;
     std::atomic<bool> recenter_requested_{false};
-    bool trigger_down_ = false;
     bool system_down_ = false;
+    bool menu_used_trigger_ = false;
+    double dashboard_until_ = 0;
+    double screenshot_until_ = 0;
     bool recentered_this_hold_ = false;
     double system_since_ = 0;
     uint32_t battery_ = 255;
     VRInputComponentHandle_t a_click_{}, a_touch_{}, b_click_{}, b_touch_{}, system_click_{}, system_touch_{};
+    VRInputComponentHandle_t dashboard_click_{}, screenshot_click_{};
     VRInputComponentHandle_t stick_click_{}, stick_touch_{}, stick_x_{}, stick_y_{};
     VRInputComponentHandle_t trigger_value_{}, trigger_click_{}, trigger_touch_{};
     VRInputComponentHandle_t grip_value_{}, grip_touch_{}, thumbrest_touch_{}, haptic_{};
+    struct ProximitySource {
+        uint32_t bit;
+        const char *right_path;
+        const char *left_path;
+        VRInputComponentHandle_t handle = k_ulInvalidInputComponentHandle;
+    };
+    ProximitySource proximity_[6] = {
+        {kTouchA, "/input/a_proximity/touch", "/input/x_proximity/touch"},
+        {kTouchB, "/input/b_proximity/touch", "/input/y_proximity/touch"},
+        {kTouchStick, "/input/joystick_proximity/touch", "/input/joystick_proximity/touch"},
+        {kTouchThumbrest, "/input/thumbrest_proximity/touch", "/input/thumbrest_proximity/touch"},
+        {kTouchTrigger, "/input/trigger_proximity/touch", "/input/trigger_proximity/touch"},
+        {kTouchGrip, "/input/grip_proximity/touch", "/input/grip_proximity/touch"},
+    };
 };
 
 class Provider : public IServerTrackedDeviceProvider {
@@ -408,34 +688,53 @@ public:
     EVRInitError Init(IVRDriverContext *context) override {
         VR_INIT_SERVER_DRIVER_CONTEXT(context);
         QtapInstall(context);
+        EVRSettingsError error = VRSettingsError_None;
+        bool share_queues = VRSettings()->GetBool(kSection, "shareControllerQueues", &error);
+        if (share_queues || error != VRSettingsError_None) QueueShareInstall(context);
         XrFetchInterfaces();
         char path[256] = "/dev/shm/nice-touch-right";
-        EVRSettingsError error = VRSettingsError_None;
+        error = VRSettingsError_None;
         VRSettings()->GetString(kSection, "stateFile", path, sizeof(path), &error);
         arm_.elbow_right = Setting("elbowRight", arm_.elbow_right);
         arm_.elbow_down = Setting("elbowDown", arm_.elbow_down);
         arm_.elbow_forward = Setting("elbowForward", arm_.elbow_forward);
         arm_.forearm = Setting("forearmLength", arm_.forearm);
         recenter_hold_ = Setting("recenterHoldSeconds", 1.0);
-        reader_ = new StateReader(path);
-        struct stat flag {};
-        if (stat(kXrFeedFlag, &flag) == 0) {
-            xr_config_ = ReadResource("config/touch_plus_right.json");
-            Log("nice_touch: xrservice feed enabled, config %zu bytes\n", xr_config_.size());
+        right_.reader = std::make_unique<StateReader>(path);
+        left_.reader = std::make_unique<StateReader>("/dev/shm/nice-touch-left");
+        const char *runtime = std::getenv("XDG_RUNTIME_DIR");
+        std::string haptic_path = runtime && *runtime ? runtime : "/run/user/" + std::to_string(getuid());
+        haptic_path += "/nice-touch/haptics.sock";
+        if (haptic_path.size() < sizeof(haptic_address_.sun_path)) {
+            haptic_address_.sun_family = AF_UNIX;
+            std::memcpy(haptic_address_.sun_path, haptic_path.c_str(), haptic_path.size() + 1);
+            haptic_socket_ = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        }
+        if (haptic_socket_ < 0) Log("nice_touch: could not open haptic output\n");
+        bool constellation = VRSettings()->GetBool(kSection, "constellationTracking", &error);
+        if (constellation || error != VRSettingsError_None) {
+            right_.xr_config = ReadResource("config/touch_plus_right.json");
+            left_.xr_config = ReadResource("config/touch_plus_left.json");
+            Log("nice_touch: xrservice feed enabled, right config %zu bytes, left config %zu bytes\n",
+                right_.xr_config.size(), left_.xr_config.size());
         }
         running_ = true;
         thread_ = std::thread(&Provider::Loop, this);
-        Log("nice_touch: reading controller state from %s\n", path);
+        Log("nice_touch: reading controller state from %s and /dev/shm/nice-touch-left\n", path);
         return VRInitError_None;
     }
 
     void Cleanup() override {
         running_ = false;
         if (thread_.joinable()) thread_.join();
-        delete reader_;
-        reader_ = nullptr;
+        if (haptic_socket_ >= 0) close(haptic_socket_);
+        haptic_socket_ = -1;
+        right_.reader.reset();
+        left_.reader.reset();
         ExposureTapRemove();
+        QueueShareRemove();
         QtapRemove();
+        unlink(kDeviceReport);
         VR_CLEANUP_SERVER_DRIVER_CONTEXT();
     }
 
@@ -444,17 +743,31 @@ public:
     void RunFrame() override {
         VREvent_t event{};
         while (VRServerDriverHost()->PollNextEvent(&event, sizeof(event))) {
-            // Haptics are not implemented: the downlink to the controller is not decoded yet.
-        }
-        std::lock_guard<std::mutex> lock(add_mutex_);
-        if (pending_ && !added_) {
-            added_ = VRServerDriverHost()->TrackedDeviceAdded(pending_->Serial(), TrackedDeviceClass_Controller, pending_);
-            if (added_) {
-                controller_ = pending_;
-            } else {
-                Log("nice_touch: SteamVR refused %s\n", pending_->Serial());
+            if (event.eventType == VREvent_Input_HapticVibration && haptic_socket_ >= 0) {
+                const auto &effect = event.data.hapticVibration;
+                for (Device *device : {&right_, &left_}) {
+                    if (!device->active || !device->active->OwnsHaptic(effect)) continue;
+                    HapticEvent packet{device->active->SerialId(),
+                                       Monotonic() - std::max(0.0f, event.eventAgeSeconds),
+                                       effect.fDurationSeconds, effect.fAmplitude};
+                    sendto(haptic_socket_, &packet, sizeof(packet), 0,
+                           reinterpret_cast<const sockaddr *>(&haptic_address_), sizeof(haptic_address_));
+                    break;
+                }
             }
-            pending_ = nullptr;
+        }
+        WriteDeviceReport();
+        std::lock_guard<std::mutex> lock(add_mutex_);
+        for (Device *device : {&right_, &left_}) {
+            if (!device->pending) continue;
+            auto *controller = device->pending.get();
+            if (VRServerDriverHost()->TrackedDeviceAdded(controller->Serial(), TrackedDeviceClass_Controller, controller)) {
+                device->active = std::move(device->pending);
+            } else {
+                Log("nice_touch: SteamVR refused %s\n", controller->Serial());
+                device->pending.reset();
+                device->next_add_try = Monotonic() + 1.0;
+            }
         }
     }
 
@@ -463,6 +776,93 @@ public:
     void LeaveStandby() override {}
 
 private:
+    struct Device {
+        std::unique_ptr<StateReader> reader;
+        std::string xr_config;
+        std::unique_ptr<TouchPlusController> pending;
+        std::unique_ptr<TouchPlusController> active;
+        double next_add_try = 0;
+        bool trigger_down = false;
+    };
+
+    bool ReadConnectedState(Device &device, bool right, double now, SharedState &state) {
+        bool connected = device.reader->Read(&state) && (state.hand != 0) == right &&
+                         (state.flags & kConnected) && now - state.sample_time < kStaleSeconds;
+        device.trigger_down = connected && state.trigger > (device.trigger_down ? 0.7f : 0.85f);
+        return connected;
+    }
+
+    void UpdateDevice(Device &device, bool right, const SharedState *state, double now,
+                      bool either_trigger_down, bool trigger_pressed) {
+        TouchPlusController *active;
+        {
+            std::lock_guard<std::mutex> lock(add_mutex_);
+            active = device.active.get();
+            if (state && !active && !device.pending && now >= device.next_add_try) {
+                // RunFrame registers the device on SteamVR's thread.
+                device.pending = std::make_unique<TouchPlusController>(
+                    right, state->serial, arm_, recenter_hold_, device.xr_config);
+            }
+        }
+        if (active) active->Update(state, now, device.trigger_down, either_trigger_down, trigger_pressed);
+    }
+
+    // Every controller SteamVR knows, for the radio service's Frame/Quest switching
+    // (app/frame.cpp frame_report). Runs on SteamVR's thread twice a second.
+    void WriteDeviceReport() {
+        double now = Monotonic();
+        if (now < next_report_) return;
+        next_report_ = now + 0.5;
+        TrackedDevicePose_t poses[k_unMaxTrackedDeviceCount]{};
+        VRServerDriverHost()->GetRawTrackedDevicePoses(0, poses, k_unMaxTrackedDeviceCount);
+        std::string json;
+        char head[64];
+        std::snprintf(head, sizeof(head), "{\"time\":%.3f,\"devices\":[", now);
+        json = head;
+        bool first = true;
+        for (TrackedDeviceIndex_t i = 0; i < k_unMaxTrackedDeviceCount; ++i) {
+            PropertyContainerHandle_t c = VRProperties()->TrackedDeviceToPropertyContainer(i);
+            ETrackedPropertyError err = TrackedProp_Success;
+            int32_t cls = VRProperties()->GetInt32Property(c, Prop_DeviceClass_Int32, &err);
+            if (err != TrackedProp_Success || cls != TrackedDeviceClass_Controller) continue;
+            std::string serial = VRProperties()->GetStringProperty(c, Prop_SerialNumber_String, &err);
+            std::string system = VRProperties()->GetStringProperty(c, Prop_TrackingSystemName_String, &err);
+            int32_t role = VRProperties()->GetInt32Property(c, Prop_ControllerRoleHint_Int32, &err);
+            if (err != TrackedProp_Success) role = TrackedControllerRole_Invalid;
+            bool has_battery = VRProperties()->GetBoolProperty(c, Prop_DeviceProvidesBatteryStatus_Bool, &err) &&
+                               err == TrackedProp_Success;
+            float battery = has_battery ? VRProperties()->GetFloatProperty(c, Prop_DeviceBatteryPercentage_Float, &err) : -1;
+            if (err != TrackedProp_Success) battery = -1;
+            bool charging = VRProperties()->GetBoolProperty(c, Prop_DeviceIsCharging_Bool, &err) && err == TrackedProp_Success;
+            char entry[384];
+            std::snprintf(entry, sizeof(entry),
+                          "%s{\"index\":%u,\"class\":\"controller\",\"driver\":\"%s\",\"serial\":\"%s\",\"role\":\"%s\","
+                          "\"connected\":%s,\"battery\":%s,\"charging\":%s}",
+                          first ? "" : ",", i, JsonSafe(system).c_str(), JsonSafe(serial).c_str(),
+                          role == TrackedControllerRole_LeftHand ? "left" : role == TrackedControllerRole_RightHand ? "right" : "",
+                          poses[i].bDeviceIsConnected ? "true" : "false",
+                          battery >= 0 ? std::to_string(battery).c_str() : "null", charging ? "true" : "false");
+            json += entry;
+            first = false;
+        }
+        json += "]}\n";
+        std::string tmp = std::string(kDeviceReport) + ".tmp";
+        if (FILE *f = std::fopen(tmp.c_str(), "w")) {
+            bool ok = std::fwrite(json.data(), 1, json.size(), f) == json.size();
+            ok = std::fclose(f) == 0 && ok;
+            if (ok) std::rename(tmp.c_str(), kDeviceReport);
+        }
+    }
+
+    static std::string JsonSafe(const std::string &text) {
+        std::string out;
+        for (char ch : text) {
+            if (ch == '"' || ch == '\\') out += '\\';
+            if (static_cast<unsigned char>(ch) >= 0x20) out += ch;
+        }
+        return out;
+    }
+
     float Setting(const char *key, double fallback) {
         EVRSettingsError error = VRSettingsError_None;
         float value = VRSettings()->GetFloat(kSection, key, &error);
@@ -470,7 +870,6 @@ private:
     }
 
     void Loop() {
-        SharedState state{};
         while (running_) {
             if (access("/tmp/nice-touch-xrselftest-now", F_OK) == 0) {
                 // Diagnostic: the file holds the queue path to create.
@@ -482,27 +881,30 @@ private:
                 unlink("/tmp/nice-touch-xrselftest-now");
                 XrSelfTest(path);
             }
-            bool have = reader_->Read(&state);
             double now = Monotonic();
-            if (!xr_config_.empty() && !exposure_tap_ && now >= next_tap_try_) {
+            if ((!right_.xr_config.empty() || !left_.xr_config.empty()) && !exposure_tap_ && now >= next_tap_try_) {
                 exposure_tap_ = ExposureTapInstall();
                 next_tap_try_ = now + 1.0;
             }
-            bool connected = have && (state.flags & kConnected) && now - state.sample_time < kStaleSeconds;
-            {
-                std::lock_guard<std::mutex> lock(add_mutex_);
-                if (connected && !added_ && !pending_ && !controller_) {
-                    // SteamVR wants TrackedDeviceAdded from its own thread; RunFrame does it.
-                    pending_ = new TouchPlusController(state.hand != 0, state.serial, arm_, recenter_hold_, xr_config_);
-                }
-            }
-            if (TouchPlusController *controller = controller_.load()) controller->Update(have ? &state : nullptr, now);
+            if (exposure_tap_) ServeTimeSyncLine();
+            SharedState right_state{}, left_state{};
+            bool right_trigger_was_down = right_.trigger_down;
+            bool left_trigger_was_down = left_.trigger_down;
+            bool right_connected = ReadConnectedState(right_, true, now, right_state);
+            bool left_connected = ReadConnectedState(left_, false, now, left_state);
+            bool either_trigger_down = right_.trigger_down || left_.trigger_down;
+            bool trigger_pressed = (right_.trigger_down && !right_trigger_was_down) ||
+                                   (left_.trigger_down && !left_trigger_was_down);
+            UpdateDevice(right_, true, right_connected ? &right_state : nullptr, now, either_trigger_down, trigger_pressed);
+            UpdateDevice(left_, false, left_connected ? &left_state : nullptr, now, either_trigger_down, trigger_pressed);
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
     }
 
-    StateReader *reader_ = nullptr;
-    std::string xr_config_;
+    Device right_, left_;
+    sockaddr_un haptic_address_{};
+    int haptic_socket_ = -1;
+    double next_report_ = 0;
     bool exposure_tap_ = false;
     double next_tap_try_ = 0;
     ArmModel arm_;
@@ -510,9 +912,6 @@ private:
     std::atomic<bool> running_{false};
     std::thread thread_;
     std::mutex add_mutex_;
-    TouchPlusController *pending_ = nullptr;
-    std::atomic<TouchPlusController *> controller_{nullptr};
-    bool added_ = false;
 };
 
 Provider g_provider;

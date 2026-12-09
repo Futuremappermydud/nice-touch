@@ -164,23 +164,33 @@ double MonotonicToRaw() {
     return raw.tv_sec + raw.tv_nsec * 1e-9 - mono;
 }
 
-bool XrFeed::OpenQueue(const char *path, uint32_t data, uint32_t count, uint32_t flags, uint64_t *handle,
-                       bool *created) {
-    Log("nice_touch: creating xrservice queue %s\n", path);
-    int r = Queue(iface_)->Create(handle, path, data, kHeaderSize, count, flags);
+bool XrFeed::OpenQueue(const char *path, uint32_t data, uint32_t count, uint32_t flags, bool may_create,
+                       uint64_t *handle, bool *created) {
+    // Join first: creating a queue someone else already owns is never what we want.
+    *created = false;
+    int r = Queue(iface_)->Connect(handle, path);
+    if (r == 0) {
+        Log("nice_touch: xrservice queue %s: joined\n", path);
+        return true;
+    }
+    if (!may_create) {
+        if (!waiting_logged_) Log("nice_touch: waiting for driver_cv to create %s (%d)\n", path, r);
+        waiting_logged_ = true;
+        return false;
+    }
+    r = Queue(iface_)->Create(handle, path, data, kHeaderSize, count, flags);
     *created = r == 0;
     if (r == kQueueAlreadyExists) r = Queue(iface_)->Connect(handle, path);
     Log("nice_touch: xrservice queue %s: %s (%d)\n", path, *created ? "created" : r == 0 ? "joined" : "failed", r);
     return r == 0;
 }
 
-bool XrFeed::Start(uint32_t id, uint64_t hwid, const std::string &config_json) {
+bool XrFeed::Start(uint32_t id, uint64_t hwid, const std::string &config_json, bool join_shared) {
     Stop();
     if (config_json.size() >= kJsonField) {
         Log("nice_touch: xrservice config is %zu bytes, too long\n", config_json.size());
         return false;
     }
-    Log("nice_touch: xrservice feed starting for device %u\n", id);
     iface_ = g_block_queue;
     if (!iface_) {
         Log("nice_touch: no IVRBlockQueue_005 from Init\n");
@@ -192,14 +202,16 @@ bool XrFeed::Start(uint32_t id, uint64_t hwid, const std::string &config_json) {
     serial_ = SerialFrom(config_json);
     char pose_path[64];
     snprintf(pose_path, sizeof(pose_path), "/xrservice/controller_%u/pose", id);
-    if (!OpenQueue("/xrservice/controller/data", kDataSize, kBlocks, 0, &data_, &data_created_) ||
-        !OpenQueue("/xrservice/controller/event", kEventSize, kBlocks, 0, &event_, &event_created_) ||
-        !OpenQueue(pose_path, sizeof(XrPose), kBlocks, kOwnerIsReader, &pose_, &pose_created_)) {
+    if (!OpenQueue("/xrservice/controller/data", kDataSize, kBlocks, 0, !join_shared, &data_, &data_created_) ||
+        !OpenQueue("/xrservice/controller/event", kEventSize, kBlocks, 0, !join_shared, &event_, &event_created_) ||
+        !OpenQueue(pose_path, sizeof(XrPose), kBlocks, kOwnerIsReader, true, &pose_, &pose_created_)) {
         Stop();
         return false;
     }
+    Log("nice_touch: xrservice feed started for device %u\n", id);
+    waiting_logged_ = false;
     running_ = true;
-    if (!SendEvent(kEventConnected)) {
+    if (!SetConnected(true)) {
         Stop();
         return false;
     }
@@ -207,11 +219,19 @@ bool XrFeed::Start(uint32_t id, uint64_t hwid, const std::string &config_json) {
     return true;
 }
 
+bool XrFeed::SetConnected(bool connected) {
+    if (!running_) return false;
+    if (connected == connected_) return true;
+    if (!SendEvent(connected ? kEventConnected : kEventDisconnected)) return false;
+    connected_ = connected;
+    return true;
+}
+
 bool XrFeed::Resend(const std::string &config_json) {
     if (!running_ || config_json.size() >= kJsonField) return false;
     config_ = config_json;
     serial_ = SerialFrom(config_json);
-    bool ok = SendEvent(kEventDisconnected) && SendEvent(kEventConnected);
+    bool ok = SetConnected(false) && SetConnected(true);
     Log("nice_touch: resent controller %u config (%zu bytes): %d\n", id_, config_.size(), ok);
     return ok;
 }
@@ -245,7 +265,7 @@ bool XrFeed::SendEvent(uint32_t type) {
 }
 
 void XrFeed::PushImu(double time, const float accel[3], const float gyro[3]) {
-    if (!running_) return;
+    if (!connected_) return;
     uint64_t block = 0;
     void *buffer = nullptr;
     if (Queue(iface_)->AcquireWriteOnlyBlock(data_, &block, &buffer) != 0 || !buffer) return;
@@ -262,7 +282,7 @@ void XrFeed::PushImu(double time, const float accel[3], const float gyro[3]) {
 }
 
 bool XrFeed::ReadPose(XrPose *out) {
-    if (!running_) return false;
+    if (!connected_) return false;
     uint64_t block = 0;
     void *buffer = nullptr;
     if (Queue(iface_)->AcquireReadOnlyBlock(pose_, &block, &buffer, kReadLatest) != 0 || !buffer) return false;
@@ -273,8 +293,8 @@ bool XrFeed::ReadPose(XrPose *out) {
 
 void XrFeed::Stop() {
     if (!iface_) return;
-    if (running_) SendEvent(kEventDisconnected);
-    running_ = false;
+    if (connected_) SetConnected(false);
+    running_ = connected_ = false;
     // Only tear down what this driver created; driver_cv owns the rest.
     if (pose_created_) Queue(iface_)->Destroy(pose_);
     if (event_created_) Queue(iface_)->Destroy(event_);

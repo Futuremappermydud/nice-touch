@@ -29,5 +29,7 @@ bool ExposureTapInstall();
 void ExposureTapRemove();
 // Number of exposure callbacks seen.
 uint64_t ExposureTapCount();
+// Pass driver_cv's GPIO handle to the same-user radio service over a Unix socket.
+void ServeTimeSyncLine();
 
 }  // namespace nice_touch

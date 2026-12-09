@@ -2,6 +2,8 @@
 	"driver_nice_touch": {
 		"enable": true,
 		"stateFile": "/dev/shm/nice-touch-right",
+		"constellationTracking": true,
+		"shareControllerQueues": true,
 		"elbowRight": 0.19,
 		"elbowDown": 0.48,
 		"elbowForward": -0.02,

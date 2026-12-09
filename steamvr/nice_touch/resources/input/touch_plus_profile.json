@@ -1,6 +1,6 @@
 {
   "jsonid": "input_profile",
-  "controller_type": "oculus_touch",
+  "controller_type": "nice_touch",
   "device_class": "TrackedDeviceClass_Controller",
   "resource_root": "nice_touch",
   "driver_name": "nice_touch",
@@ -27,6 +27,7 @@
         85
       ],
       "value": true,
+      "click": true,
       "touch": true,
       "order": 1
     },
@@ -86,7 +87,6 @@
     },
     "/input/system": {
       "type": "button",
-      "side": "left",
       "binding_image_point": [
         72,
         39
@@ -95,12 +95,74 @@
       "touch": true,
       "order": 0
     },
+    "/input/dashboard": {
+      "type": "button",
+      "binding_image_point": [72, 39],
+      "click": true
+    },
+    "/input/screenshot": {
+      "type": "button",
+      "binding_image_point": [72, 39],
+      "click": true
+    },
     "/input/thumbrest": {
       "type": "button",
       "binding_image_point": [
         70,
         65
       ],
+      "click": false,
+      "touch": true
+    },
+    "/input/a_proximity": {
+      "type": "button",
+      "side": "right",
+      "binding_image_point": [70, 49],
+      "click": false,
+      "touch": true
+    },
+    "/input/b_proximity": {
+      "type": "button",
+      "side": "right",
+      "binding_image_point": [54, 55],
+      "click": false,
+      "touch": true
+    },
+    "/input/x_proximity": {
+      "type": "button",
+      "side": "left",
+      "binding_image_point": [70, 49],
+      "click": false,
+      "touch": true
+    },
+    "/input/y_proximity": {
+      "type": "button",
+      "side": "left",
+      "binding_image_point": [54, 55],
+      "click": false,
+      "touch": true
+    },
+    "/input/joystick_proximity": {
+      "type": "button",
+      "binding_image_point": [54, 31],
+      "click": false,
+      "touch": true
+    },
+    "/input/thumbrest_proximity": {
+      "type": "button",
+      "binding_image_point": [70, 65],
+      "click": false,
+      "touch": true
+    },
+    "/input/trigger_proximity": {
+      "type": "button",
+      "binding_image_point": [22, 85],
+      "click": false,
+      "touch": true
+    },
+    "/input/grip_proximity": {
+      "type": "button",
+      "binding_image_point": [100, 86],
       "click": false,
       "touch": true
     },
@@ -162,7 +224,20 @@
     [
       "/user/hand/left/input/y",
       "/user/hand/right/input/b"
+    ],
+    [
+      "/user/hand/left/input/x_proximity",
+      "/user/hand/right/input/a_proximity"
+    ],
+    [
+      "/user/hand/left/input/y_proximity",
+      "/user/hand/right/input/b_proximity"
     ]
   ],
-  "default_bindings": []
+  "default_bindings": [
+    {
+      "app_key": "openvr.component.vrcompositor",
+      "binding_url": "vrcompositor_bindings_touch_plus.json"
+    }
+  ]
 }

@@ -1,14 +1,19 @@
 #include "exposure_tap.h"
 
 #include <dlfcn.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <link.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #include <atomic>
 #include <cstring>
 #include <ctime>
+#include <cstdlib>
+#include <string>
 
 #include "xr_feed.h"
 
@@ -27,6 +32,44 @@ std::atomic<Handler> original{nullptr};
 void **slot = nullptr;
 ExposureRing *ring = nullptr;
 std::atomic<uint64_t> calls{0};
+int sync_socket = -1;
+std::string sync_path;
+
+int TimeSyncLine() {
+    DIR *directory = opendir("/proc/self/fd");
+    if (!directory) return -1;
+    int fd = -1;
+    while (dirent *entry = readdir(directory)) {
+        char link[64]{};
+        if (readlinkat(dirfd(directory), entry->d_name, link, sizeof(link) - 1) < 0 ||
+            std::strcmp(link, "anon_inode:gpio-linehandle") != 0) continue;
+        if (fd >= 0) {
+            fd = -1;  // This driver expects exactly one v1 GPIO output handle.
+            break;
+        }
+        fd = std::atoi(entry->d_name);
+    }
+    closedir(directory);
+    return fd;
+}
+
+void OpenTimeSyncSocket() {
+    const char *runtime = std::getenv("XDG_RUNTIME_DIR");
+    if (!runtime) return;
+    sync_path = std::string(runtime) + "/nice-touch-time-sync";
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    if (sync_path.size() >= sizeof(address.sun_path)) return;
+    std::memcpy(address.sun_path, sync_path.c_str(), sync_path.size() + 1);
+    sync_socket = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (sync_socket < 0) return;
+    unlink(sync_path.c_str());  // stale socket from an unclean vrserver exit
+    if (bind(sync_socket, reinterpret_cast<sockaddr *>(&address), sizeof(address)) ||
+        listen(sync_socket, 1)) {
+        close(sync_socket);
+        sync_socket = -1;
+    }
+}
 
 double RawNow() {
     timespec ts{};
@@ -95,11 +138,17 @@ bool ExposureTapInstall() {
     original.store(reinterpret_cast<Handler>(*target));
     __atomic_store_n(target, reinterpret_cast<void *>(&Hook), __ATOMIC_RELEASE);
     slot = target;
+    OpenTimeSyncSocket();
     XrLog("nice_touch: exposure tap installed at driver_cv+0x%lx\n", (unsigned long)kSlotOffset);
     return true;
 }
 
 void ExposureTapRemove() {
+    if (sync_socket >= 0) {
+        close(sync_socket);
+        unlink(sync_path.c_str());
+        sync_socket = -1;
+    }
     if (!slot || slot == reinterpret_cast<void **>(1)) return;
     // vrserver keeps calling through this vtable after the driver is unloaded.
     __atomic_store_n(slot, reinterpret_cast<void *>(original.load()), __ATOMIC_RELEASE);
@@ -108,5 +157,34 @@ void ExposureTapRemove() {
 }
 
 uint64_t ExposureTapCount() { return calls.load(); }
+
+void ServeTimeSyncLine() {
+    if (sync_socket < 0) return;
+    int peer = accept4(sync_socket, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+    if (peer < 0) return;
+    ucred credentials{};
+    socklen_t size = sizeof(credentials);
+    if (getsockopt(peer, SOL_SOCKET, SO_PEERCRED, &credentials, &size) == 0 &&
+        credentials.uid == geteuid()) {
+        int fd = TimeSyncLine();
+        if (fd >= 0) {
+            char marker = 'T';
+            iovec payload{&marker, 1};
+            alignas(cmsghdr) char ancillary[CMSG_SPACE(sizeof(fd))]{};
+            msghdr message{};
+            message.msg_iov = &payload;
+            message.msg_iovlen = 1;
+            message.msg_control = ancillary;
+            message.msg_controllen = sizeof(ancillary);
+            cmsghdr *header = CMSG_FIRSTHDR(&message);
+            header->cmsg_level = SOL_SOCKET;
+            header->cmsg_type = SCM_RIGHTS;
+            header->cmsg_len = CMSG_LEN(sizeof(fd));
+            std::memcpy(CMSG_DATA(header), &fd, sizeof(fd));
+            sendmsg(peer, &message, MSG_NOSIGNAL);
+        }
+    }
+    close(peer);
+}
 
 }  // namespace nice_touch

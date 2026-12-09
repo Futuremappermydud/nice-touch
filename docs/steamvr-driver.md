@@ -1,8 +1,19 @@
 # SteamVR driver
 
-The `nice_touch` driver adds a bonded Touch Plus to SteamVR on the Frame as an `oculus_touch` controller, with the `oculus_quest_plus_controller_right` render model. SteamVR's stock Touch bindings apply. In testing, the controller drove the dashboard laser and trigger clicks, and its rotation matched the hand.
+The `nice_touch` driver adds bonded Touch Plus controllers to SteamVR on the Frame with the stock Touch Plus render models and automatic remapping for Oculus Touch game bindings.
 
-Position is not tracked yet. The driver places the controller with an elbow model anchored to the headset, so it rotates correctly but does not move through space. Real position needs constellation tracking of the controller's IR LEDs.
+Tap the left controller's Menu button or the right controller's Meta button to open or close the SteamVR dashboard. Hold either button and squeeze either trigger for a screenshot. The dashboard stays in its current state when you use the screenshot shortcut.
+
+The Frame's built-in XRService tracker estimates each controller's position and orientation from its IR LEDs and IMU. Each hand has its own factory LED calibration. If XRService stops producing a pose, for example when the two controllers touch and hide each other's LEDs, the driver holds the last optical position and keeps turning the controller with the IMU. Quest does the same. Until the first optical pose arrives after connecting, the driver uses IMU orientation and a headset-anchored elbow model. Set `driver_nice_touch.constellationTracking` to `false` in SteamVR settings to use the elbow model only.
+
+SteamVR extrapolates each pose linearly from its sample time to the time an application asks for. For the optical pose, the driver passes rates chosen so that this extrapolation matches Quest 3's own Touch Plus predictor ([pose prediction](quest-prediction.md)) at the horizon SteamVR uses. That horizon is the sample's age plus SteamVR's lead, computed as 3 ms running start, one display frame and the headset's vsync-to-photons time (19.7 ms at 144 Hz). Like Quest, the driver:
+
+- scales the horizon by `min(1, 2.75·(|ω| + 5|v|))`, so a nearly still controller is extrapolated less;
+- moves the position by Quest's fitted velocity and acceleration weights;
+- limits the acceleration to 140 m/s²;
+- holds the sample's pose with no extrapolation past 200 ms.
+
+XRService's acceleration field is the accelerometer's specific force in the controller frame. The driver rotates it into XRService's world, where up is −Y, then removes gravity.
 
 ## Install
 
@@ -13,21 +24,26 @@ bash steamvr/install.sh
 systemctl --user restart steamvr.service
 ```
 
-`install.sh` builds the driver, registers it with `vrpathreg`, and enables `nice-touch.service`, which starts and stops with `steamvr.service`. `uninstall.sh` reverses all three. While the service runs, Roy hosts the Quest controller, so the Frame's own controllers cannot connect. Stopping the service returns Roy to its stock firmware within three seconds, and vrserver reconnects to it.
+`install.sh` builds the application, Roy firmware and SteamVR driver, registers it with `vrpathreg`, enables `nice-touch.service`, which starts with `steamvr.service`, and adds the Nice Touch app to Steam's app launcher. `uninstall.sh` reverses all of it. Roy hosts either the Quest controllers or the Frame's own controllers. In the default automatic mode, waking the unused pair switches Roy to it. The Nice Touch app shows and changes this; see [Switching between Frame and Quest controllers](controller-switching.md). Stopping the service returns Roy to its stock firmware within three seconds, and vrserver reconnects to it.
 
-`roy/with-radio.sh` stops SteamVR, which also stops the service, so pairing and the `roy.host` CLI still work unchanged.
+When `~/.local/state/nice-touch/left-touch-plus.bond.json` is present, the service
+loads it alongside the default right bond. Both bonds must use the same Pulsar
+network. Use `--left-bond` to choose a different path for the second bond. See
+[two-controller pairing](pulsar-host.md#two-touch-plus-controllers).
+
+`roy/with-radio.sh` stops SteamVR, which also stops the service, so the native pairing tool and the `roy.host` diagnostic can access Roy.
 
 ## How it fits together
 
 | Part | Runs in | Role |
 | --- | --- | --- |
-| [`roy/host.c`](../roy/host.c) | Roy RAM | Pulsar host, uplink decryption, notification table, IMU orientation filter, and an 8-entry ring of 80-byte frames written every 2 ms |
-| [`service/nice_touch_service.py`](../service/nice_touch_service.py) | systemd user service | Loads the program over SWD, answers connection requests, reads one frame per poll, and publishes `/dev/shm/nice-touch-right` |
-| [`steamvr/src/driver.cpp`](../steamvr/src/driver.cpp) | vrserver | Reads the shared block, adds the controller when it connects, and reports inputs and pose |
+| [`roy/host.cpp`](../roy/host.cpp) | Roy RAM | Pulsar host, uplink decryption, notification table, IMU orientation filter, and an 8-entry ring of 104-byte frames written every 2 ms |
+| [`app/service.cpp`](../app/service.cpp) | systemd user service | Loads the program over SWD, answers connection requests, reads both streams over hardware SPI with SWD fallback, publishes `/dev/shm/nice-touch-right` and `/dev/shm/nice-touch-left`, and keeps the IR LED configuration applied over the downlink (`--led-period/--led-ontime/--led-delay`, default 33333/75/−9 µs) |
+| [`steamvr/src/driver.cpp`](../steamvr/src/driver.cpp) | vrserver | Reads both shared blocks, registers each connected controller, and reports its inputs and pose |
 
-SteamVR's `driver_cv.so` owns Roy's SPI port and data-ready line, but not the SWD or reset lines. When Roy stops answering, vrserver logs `Waiting for Roy dongle connection` and keeps running. The service holds `/tmp/roy_dongle_program.lock`, which vrserver takes before it reflashes Roy, so SteamVR does not reprogram Roy underneath it. At SteamVR start, vrserver briefly holds that lock itself. The service then retries after three seconds.
+The service shares `/dev/spidev0.1` with SteamVR's `driver_cv.so`. Linux serializes individual SPI transfers. Roy accepts a tagged frame request and echoes its token with the frame in a separate transfer. The first 256 reply bytes are zero because the [observed SteamVR transactions](roy-spi-protocol.md) are at most 256 bytes. SteamVR continues to own its data-ready GPIO. The service holds `/tmp/roy_dongle_program.lock` so vrserver cannot reprogram Roy during the session. At SteamVR start, vrserver briefly holds that lock itself. The service then retries after three seconds.
 
-Bit-banged SWD costs about 230 µs per 32-bit word plus 0.6 ms per command, which is too slow to copy the 500 Hz IMU stream. So Roy runs the orientation filter, and each poll reads a 1-word frame counter and one 20-word frame. The service publishes at about 167 Hz. The newest IMU sample is about 6 ms old at the median and 10 ms old in the worst case.
+Roy runs the orientation filter and updates its frame ring at 500 Hz. The service polls each controller at up to 250 Hz with a tagged request (`NTF1` for the primary endpoint, `NTF2` for the secondary). The request names how many IMU samples the service already has. Roy's reply carries the newest frame, then every raw IMU sample since then, up to 32 (64 ms). XRService receives every sample the controller sends, about 500 per second. With only the newest sample per poll, it received about 99 per second and kept resetting its controller filter during fast motion. Roy runs the SPI handler inside its radio waits, so each reply copies only a few entries, and the handler never starts within 50 µs of a radio deadline. When a longer copy was allowed to delay beacons, uplink decoding fell from 99% to 64%. SWD remains available for loading and resetting Roy, connection requests, LED control, clock sync, and diagnostics. The service falls back to reading frames over SWD if the SPI device cannot be opened or three consecutive frame requests fail. `--swd` selects SWD frame reads explicitly.
 
 ## IMU
 
@@ -40,17 +56,31 @@ Notification 1 carries one sample about every 1980 µs. The layout is a 32-bit �
 
 The factory calibration matrices in the Quest's controller JSON (`AccCalibration`, `GyroCalibration`) encode the axis permutation `(x, y, z) = (raw x, −raw z, raw y)`. That gives the OpenVR controller frame directly: +X right, +Y up, −Z forward. Holding the controller level puts gravity on +Y.
 
-The filter is a Mahony complementary filter. It integrates the gyro, corrects toward gravity while |a| is within 8 % of 1 g, and learns gyro bias after 0.4 s of stillness. [`service/imu_fusion.py`](../service/imu_fusion.py) is the reference version used to tune it offline, and `roy/host.c` runs the same filter in single-precision float. On the recording, heading drift over 130 s at rest was below 0.1° after the filter learned a 0.42 °/s bias.
+The filter is a Mahony complementary filter. It integrates the gyro, corrects toward gravity while |a| is within 8 % of 1 g, and learns gyro bias after 0.4 s of stillness. [`tracking/imu_fusion.py`](../tracking/imu_fusion.py) is the reference version used to tune it offline, and `roy/host.cpp` runs the same filter in single-precision float. On the recording, heading drift over 130 s at rest was below 0.1° after the filter learned a 0.42 °/s bias.
 
-Heading has no absolute reference. The driver turns the controller's heading onto the headset's when the controller connects, and again when the system button is held for one second (`recenterHoldSeconds`).
+In elbow-model mode, the IMU heading has no absolute reference. The driver aligns the heading to the headset when it enters that mode and when the system button is held for one second (`recenterHoldSeconds`).
+
+The Touch Plus render models use a different origin and axes from the factory tracking calibration. The driver supplies SteamVR with the fixed transform from the model to the IMU for both tracking modes. The right-hand transform was estimated by aligning the eight calibrated LED positions and normals to SteamVR's stock Touch Plus body mesh and accounting for the calibrated IMU position. The left-hand transform mirrors it across X.
 
 ## Shared state
 
-[`steamvr/src/shared_state.h`](../steamvr/src/shared_state.h) defines the 104-byte block. The service rewrites it whole on every publish with a CRC-32, and the driver discards blocks that fail the check. Timestamps are `CLOCK_MONOTONIC`. `sample_time` maps the controller's IMU clock to the host clock using the least-delayed sample over the past five seconds. The driver passes the difference as `poseTimeOffset` with the angular velocity, so SteamVR extrapolates the rotation to display time.
+[`steamvr/src/shared_state.h`](../steamvr/src/shared_state.h) defines the block: controller state, then a 32-entry ring of every IMU sample (time, accel, gyro, controller µs) with a count of samples written. The driver hands XRService each new sample in order, at most two per 2 ms tick, because XRService's data queue is only four blocks deep. The service rewrites it whole on every publish with a CRC-32, and the driver discards blocks that fail the check. Timestamps are `CLOCK_MONOTONIC`. `sample_time` maps the controller's IMU clock to the host clock using the least-delayed sample over the past five seconds. The driver passes the difference as `poseTimeOffset` with the angular velocity, so SteamVR extrapolates the rotation to display time.
+
+## Capacitive inputs
+
+The touch inputs cover A/B (X/Y on the left), thumbstick, thumbrest, index trigger, and the second capacitive pad, which is mapped to grip touch. The driver also treats a press of a face button, thumbstick, trigger, or grip as a touch on that input.
+
+Each pad's proximity bit is available as a separate SteamVR Input boolean. In a binding, select the **Touch** component of the source ending in `_proximity`, for example `/input/trigger_proximity/touch`. The other sources are `a_proximity` and `b_proximity` on the right, `x_proximity` and `y_proximity` on the left, plus `joystick_proximity`, `thumbrest_proximity`, and `grip_proximity` on both hands. These sources report the controller's proximity bits directly, through the Oculus Touch profile.
+
+## Haptics
+
+SteamVR haptic events are routed by controller to the service over a local datagram socket.
+The service enables haptics once per connection (Pulsar register `0xa1`) and sends short
+buffers of amplitude samples (register `0x9b`) through the same downlink as LED control.
+Touch Plus plays these samples at the actuator's native frequency. SteamVR controls the
+amplitude and duration. A positive-amplitude dashboard tick with a duration of zero
+plays for 24 ms.
 
 ## Not done
 
-- **Position.** Needs constellation tracking from the Frame's cameras.
-- **Haptics.** The host-to-controller downlink is not decoded, so haptic events are ignored.
 - **Skeletal input.** The Touch profile's skeleton paths are removed, so apps fall back to their own hand poses.
-- **Left controller.** Not bonded yet.
