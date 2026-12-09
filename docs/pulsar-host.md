@@ -101,3 +101,186 @@ The host assigns slots 1 and 3 and keeps each controller's inputs, IMU history,
 orientation filter, and radio counters separate. The diagnostic reads both
 streams over SWD and labels their output. The [SteamVR service](steamvr-driver.md)
 also publishes both when the left bond is present.
+
+## Sharing Roy with Frame controllers
+
+The stock log in `quest-extract/frame/spi/vrserver.txt` records Valve's Roy
+firmware setting a connected Frame controller's LLPM interval to 2000 µs. The
+stock firmware image contains SoftDevice Controller and MPSL strings. Our
+Pulsar program takes over Roy's RADIO peripheral from about 40 µs before the
+beacon until its receive loop ends, up to 1850 µs after the beacon. That leaves
+only about 110 µs of guaranteed slack per 2 ms interval before accounting for
+radio switching and frame publication. The SPI capture shows message delivery
+to the host and cannot establish the start and end of BLE radio events.
+
+A same-Roy prototype needs a firmware build that keeps Valve's BLE link and
+SPI behavior and lets Pulsar request radio windows through an arbiter such as
+MPSL. The presence of MPSL in the stock image does not establish that the
+flashed build exposes a callable radio timeslot interface.
+
+### Quest radio windows measured on the Frame
+
+`roy.host --radio-timing` reports the approximate packet start and end for
+each receive slot. Roy reads its cycle counter after RX finishes and subtracts
+the packet airtime to estimate the start. The estimates include radio shutdown
+and software polling latency.
+
+Two 10-second runs with both Touch Plus controllers connected measured
+these ranges relative to the beacon. The table combines the minima and maxima
+from both runs.
+
+| Packet | Slot | Approximate start to end | Largest payload |
+| --- | ---: | ---: | ---: |
+| Connection request | 0 | 363–531 µs | 29 bytes |
+| Right Touch Plus | 1 | 587–876 µs | 59 bytes |
+| Left Touch Plus | 3 | 1187–1475 µs | 59 bytes |
+
+The second run restricted RX to 280–940 and 1100–1540 µs. Both controllers
+authenticated and streamed IMU samples in both runs. In the last five seconds,
+continuous RX received about 99% of beacon intervals on the right and 90% on
+the left, compared with 99% and 88% with the restricted windows. These were
+short runs in one setup. The windows leave nominal gaps of 160 µs between RX
+windows and 420 µs before the next beacon's TX ramp. A real arbiter must also
+budget radio switching and any work needed before BLE can take over.
+
+```bash
+bash roy/with-radio.sh python3 -m roy.host     ~/.local/state/nice-touch/right-touch-plus.bond.json     --second-bond ~/.local/state/nice-touch/left-touch-plus.bond.json     --duration 10 --radio-timing --rx-window 280:940 --rx-window 1100:1540
+```
+
+By default the diagnostic and SteamVR service still use continuous receive.
+The windowed diagnostic runs on the Pulsar firmware alone.
+
+### Remaining Frame measurements
+
+1. Use a separate radio that can capture the Frame controllers' LLPM traffic
+   to measure both stock BLE links in a common timebase. Neither the Frame nor
+   the development Mac had an attached sniffer during the Quest measurements.
+   The capture needs event timing and duration, including under controller
+   movement and reconnect.
+2. Compare the native airtime with the measured Pulsar gaps before implementing
+   radio arbitration. Check whether moving the BLE connection offsets or
+   splitting the Pulsar windows further can avoid missed events.
+3. Validate native SPI input and LED scheduling throughout a four-controller
+   session. For Quest optical tracking, join the native XRService event and
+   IMU queues and read poses under separate controller IDs.
+
+The Frame also exposes a separate Qualcomm Bluetooth adapter through
+`hci_uart_qca`. Linux reports the standard HCI interface. There is no
+evidence in this checkout that it can host Valve's LLPM or send the raw Nordic
+2 Mbit Pulsar packets. A separate programmable radio running the existing
+Pulsar link remains a possible route if sharing Roy misses either deadline.
+
+### Trying the Frame's separate Bluetooth adapter
+
+The stock Roy firmware discovers primary service
+`75c276c3-8f97-20bc-a143-b354244886d4` and characteristic
+`d3d46a35-4394-e9aa-5a43-e7921120aaed` before subscribing. The UUIDs
+come from its GATT discovery state machine at flash addresses
+`0x1b5a2` and `0x1b5f4`. Both UUIDs also appear in the controller update
+image. The stock log records device info and IMU data before the left link
+successfully switches to a 2 ms interval. That makes standard BLE worth
+trying for data even if the separate adapter cannot negotiate LLPM.
+
+The controller image has a `Starting direct adverts to` log and tracks a
+paired central. A scan on the Frame's Qualcomm adapter found nearby BLE
+devices but neither saved Frame controller address. Standard ATT connection
+attempts timed out while Roy continued to run Pulsar.
+
+[The native BLE probe](../tracking/frame_ble_probe.py) can try both controller
+addresses together from the Frame and only reports success if both produce
+Valve GATT notifications. Pass the adapter's public address and the controllers'
+static random addresses. The probe does not create bonds. For an initial
+connection, get a scan result while the target controller is advertising in
+pairing mode. If discovery or the subscription fails after the BLE link comes up, inspect
+the ATT error before attempting a bond or Valve pairing exchange.
+
+### Directed advertisements sampled during Pulsar traffic
+
+The `--scan-ble MAC` diagnostic listens on the three BLE primary advertising
+channels in rotation after the final Pulsar receive window. It accepts up to
+two controller addresses and only keeps per-controller counters and the
+latest directed destination. Use it with RX windows ending by 1550 µs.
+It does not transmit BLE packets.
+
+In a 12-second run while both Quest links were streaming, Roy decoded
+132 CRC-valid BLE packets. The left Frame controller accounted for 76 directed
+advertisements, all observed under its saved advertiser address. The last
+packet targeted Roy's static random Bluetooth identity. The scan saw no
+advertisements from the right Frame controller in that run. This demonstrates
+Pulsar and passive BLE sampling on the same physical radio, and establishes
+why a standard scan on the Qualcomm adapter's normal identity did not see the
+left controller. It does not measure active BLE connection airtime.
+
+```bash
+bash roy/with-radio.sh python3 -m roy.host \
+    ~/.local/state/nice-touch/right-touch-plus.bond.json \
+    --second-bond ~/.local/state/nice-touch/left-touch-plus.bond.json \
+    --duration 12 --radio-timing --rx-window 280:940 --rx-window 1100:1540 \
+    --scan-ble LEFT_BLE_ADDRESS --scan-ble RIGHT_BLE_ADDRESS
+```
+
+### Four live links using the two radios built into the Frame
+
+The Qualcomm adapter accepted the two Frame controllers after taking Roy's
+static random BLE identity with BR/EDR and BLE privacy temporarily disabled.
+With privacy active, Linux used resolvable random addressing during the scan
+and the directed advertisements did not lead to a link. No new controller bond
+was needed. Both native links delivered around 33 Valve notifications per second
+over standard BLE while the two Quest controllers streamed through Roy.
+
+The receiver serializes BLE connection attempts and keeps each established
+link open. Use `--duration 0 --report-interval 5` to continue receiving and
+reconnect if a controller sleeps. Run it through
+[`tracking/with_frame_ble_identity.sh`](../tracking/with_frame_ble_identity.sh)
+as root. The wrapper requires an idle, otherwise normally configured adapter,
+runs the receiver as the selected regular user, and restores the adapter's
+original identity settings when the receiver stops. Keep the stock Roy BLE
+firmware offline while the Qualcomm adapter uses its identity.
+
+On the development Frame, the transient `nice-touch-frame-ble.service`
+runs the receiver until stopped or rebooted. Inspect the notification counts
+with `journalctl -fu nice-touch-frame-ble.service`. Use
+`sudo systemctl stop nice-touch-frame-ble.service` to return the Qualcomm
+adapter to its normal settings before switching Roy back to its stock firmware.
+
+Only the Quest devices are published by the SteamVR driver in this
+configuration. The Frame receiver counts transport notifications, and wiring
+their data into SteamVR is a separate step.
+
+The Qualcomm links initially delivered about 33 notifications per second.
+A standard BLE connection update set both links to **7.5 ms**, with zero
+peripheral latency. HCI reported successful updates for both handles. A
+subsequent five-second trace carried one 22-byte IMU record in each notification:
+656 records on one link and 665 on the other. This is about 131–133 IMU
+samples per second per controller, compared with roughly 220 in the stock
+Roy SPI capture.
+
+`nice-touch-frame-ble-fast.service` watches the receiver for new subscriptions
+and requests the same 7.5 ms interval after reconnects. The Qualcomm adapter
+uses standard BLE. Stock Roy reaches 2 ms through Nordic LLPM, which is not
+available through the deployed Qualcomm link. The Quest beacon cadence
+remains 2 ms.
+
+### Stock Roy MPSL session capacity
+
+Both installed Valve images contain the MPSL session open and request code.
+The [offline firmware audit](../tracking/roy_mpsl_audit.py) checks the known
+image hashes and decodes the boot call. The stock image initializes a single
+48-byte session record at `0x2001056c`. Its open and request entry points are
+`0x10580` and `0x18948`. The beta image also initializes one record. The stock
+image has existing callers for session open and request, including a request
+for a 1200 µs slot. A Pulsar prototype needs its own record so it can leave
+those stock callers in place.
+
+The [RAM bootstrap](../roy/stock_timeslots.py) stops at the stock initialization
+call, reserves space using the stock heap-break routine, and resumes the
+original call with the larger table. On the Frame, stock startup accepted two
+records at `0x2001d090`; a second attach read back the same table. This test
+left the flash image intact. The normal boot after a reset goes back to Valve's
+single-record table.
+
+This proves that the stock scheduler can be configured with another session
+record. It does not yet prove usable radio grants at 2 ms with both native
+links active. The next prototype needs to open the second session, count grants
+and denials under native controller load, and measure whether those grants can
+cover the Pulsar transmit and receive deadlines.
