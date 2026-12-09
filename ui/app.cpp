@@ -363,6 +363,12 @@ public:
         } else if (active) {
             tag_text = starting ? "Starting" : "Active";
             tag_color = starting ? "nt-wait-c" : palette;
+            // A Touch Plus stays in pairing mode for about a minute after its bond is saved before it looks for us.
+            const bool waiting = std::any_of(touch.begin(), touch.end(), [](const Json& item) {
+                return truth(item, "paired") && !truth(item, "connected");
+            });
+            if (quest && waiting && pairing.value("state", "") == "done")
+                advice = "Newly paired controllers take about a minute to connect.";
         } else if (mode == "auto") {
             action = quest ? "quest" : "frame";
             if (quest && status.value("watching_quest", "") == "listening") advice = "Press a Touch Plus button to switch.";
