@@ -7,9 +7,9 @@ Goal: fire the Touch Plus IR LEDs (19 µs pulses, period 33,333 µs) inside XRSe
 | Piece | Where | Result |
 | --- | --- | --- |
 | Exposure times | `steamvr/src/exposure_tap.cpp` wraps driver_cv's `onAddFutureControllerCameraExposureTimings` vtable slot (driver_cv.so+`0x4b3de8` → `0xd5808`, checked before patching) and writes `/dev/shm/nice-touch-exposure` | `(start, end)` in `CLOCK_MONOTONIC_RAW`, 37.2 µs long, exactly 1/30 s apart, delivered about 8 ms after the exposure. Stops while the headset is off (cameras paused) |
-| Host ↔ Roy clock | `service/phase_lock.py` `SyncLine`/`TimeSync` borrows vrserver's `nrf_time_sync` handle (gpiochip9 line 11 = Roy **P0.26**) with `pidfd_getfd` and raises it between two raw-clock reads; `roy/host.c` `time_sync_poll` captures the edge with GPIOTE → PPI → TIMER1 and relates it to the DWT beacon schedule | Fit residual 0.4–0.7 µs; Roy's beacon clock runs about −36 ppm against the host |
-| Phase control | `service/phase_lock.py` `PhaseLock` sets the beacon `timestamp_adjust` target so that the LED pulse centre (d = −9 µs mod 33,333 in controller time; d is the centre, and the start is d − ontime/2, Elk `0x156f6`) lands on the exposure centre, plus a trim from `/dev/shm/nice-touch-right-phase` | Updates at 10 Hz |
-| Slew | `roy/host.c` `ADJUST_SLEW_PER_BEACON` (10 µs per beacon) | See below |
+| Host ↔ Roy clock | The Nice Touch driver sends vrserver's `nrf_time_sync` handle (gpiochip9 line 11 = Roy **P0.26**) over a Unix socket in the user's runtime directory. `app/phase.cpp` raises it between two raw-clock reads; `roy/host.cpp` `time_sync_poll` captures the edge with GPIOTE → PPI → TIMER1 and relates it to the DWT beacon schedule | Fit residual around 1 µs on the Frame |
+| Phase control | `app/phase.cpp` `PhaseLock` sets the beacon `timestamp_adjust` target so that the LED pulse centre (d = −9 µs mod 33,333 in controller time; d is the centre, and the start is d − ontime/2, Elk `0x156f6`) lands on the exposure centre, plus a trim from `/dev/shm/nice-touch-right-phase` | Updates at 10 Hz |
+| Slew | `roy/host.cpp` `ADJUST_SLEW_PER_BEACON` (10 µs per beacon) | See below |
 
 ## The controller's time translator (Elk)
 
@@ -23,25 +23,33 @@ Goal: fire the Touch Plus IR LEDs (19 µs pulses, period 33,333 µs) inside XRSe
 - A sweep with trims from −450 to +450 µs in 15 µs steps (`python3 -m tracking.led_phase_sweep`) gave **no XRService pose** at any trim (`/xrservice/controller_1/pose` stayed at `t = -1`).
 - XRService logged `Couldn't find any neighbor for pair/index` at about 250/s throughout, independent of the trim. It logs this as soon as controller-frame processing starts, even with the headset idle, so it is not evidence of our LEDs.
 
-## The LEDs never fire (checked 2026-12-04)
+## The LEDs fire under Roy (checked 2026-12-06)
 
-The user checked with IR cameras: the Touch Plus LEDs never light while Roy hosts it. So the phase sweep could not have worked, and the blocker is upstream of the phase.
+The earlier conclusion that the LEDs never fire was wrong. They fire, and the controller arms them without any host help:
 
-What Elk needs before it pulses:
+- **Evidence from the controller.** Notification 11 is the LED thread's `config_transmit_timer` report, `{u32 period, u32 on-time, i32 d}`, sent about every 2.5 s. It arrives from the moment the controller connects, carrying the default `33333/19/-9`. The timer starts only after the system-time wait (`0x2b924`) has passed and synctrig is enabled. The thread also asserts `IR LED timeout` (which resets the controller) if it gets no signal for 1000 ms. The controller stays connected for hours, so the thread is running.
+- **Why they looked dark.** A 19 µs flash is faint, and at 30 Hz it beats against a phone's 30 fps. The flash sits at a nearly fixed point in each frame and drifts only slowly. When it falls in the rolling shutter's blanking interval it stays invisible for minutes. With a 75 µs on-time the user saw the LEDs, then lost them again with nothing changed on the controller. With a 50 Hz period (`20000/75`) they flashed visibly straight after a fresh reconnect.
+- **To check by eye**, run the service with `--led-period 20000` for a moment (a systemd drop-in works), not the 30 Hz default.
 
-- **Mode.** The `irled` thread (index 4; module table entry `0x33388`, thread `0x1554d`) runs only in thread-group modes `active_connected` (5), `factory_mode` (9) and `emc_test_mode` (10). The mode table is at `0x328c8`, and the switch at `0x2ad10` logs `THDG "%s -> %s"`. The controller log shows `active_seek -> active_connected`, so the thread should be running.
-- **System time.** The thread acquires system time (`0x2172c`, refcounted; release at `0x21894`). It then waits in `0x2b924` until `0x256dc` reports it valid: sync state `0x200052b4 == 2` and translator `0x200052c8` with at least one accepted beacon. After that it arms synctrig with the default `{33333, 19, −9}` (LEDs on; on-time 0 means off, and with a period < 1000 µs that busy-loops the thread) immediately, with no config message needed (`0x15660`).
-- **Beacon time path.** Boot (`0x1a69e`) sets `TIMER1` to 1 MHz and resets both translators. A radio address match in RX captures `TIMER1` (`0x25444`, sets `0x2000699c`). `beacon_time_handler` (`ctx+0x1d0`) feeds the translator. On paper our beacons satisfy all of this.
-- After connecting, the controller logs nothing about the LEDs or system time. The only error is **`{WRLS}: Failed to receive ready signal from host`** (Elk `0x17cfa`). The wireless thread waits at startup for a "ready signal" (wireless event bit 5, handled near `0x183b0`) and then carries on. The Quest also sends a "constellation cadence [P, D]" (SyncBoss) and waits for an ack. Roy sends no downlink, so neither happens.
+The gates in Elk, for reference:
 
-Tool: `python3 -m roy.controller_log [--restart]` prints the controller's own log (notification 26). Roy now keeps every chunk in a ring at mailbox `0x3a80`. Chunk decoding is approximate: byte 0 is a flag or sequence byte, and some chunks repeat.
+- **Time.** The LED thread (`0x1554c`) waits for HFXO, acquires system time (`0x2172c`: on the first acquire with state `0x200052b4 == 1` it starts TIMER1, resets both translators and sets the state to 2), then polls `0x256dc` every 10 ms. That check needs state 2 and the `valid` byte of the beacon translator `0x200052c8` (or `0x20004d00` when `0x20004ce9` is set). The translator accepts its first beacon unconditionally. Releasing the last reference (`0x21894`) stops TIMER1 and sets the state back to 1, so each connection starts a fresh translator.
+- **Power.** When it arms, the thread calls the board callback `0x16e3c` with 1. That sets bit 3 of the regulator request mask `0x200052b8` (GPIO 20). On board revisions 1–5 (UICR `0x10001090`) it also drives GPIO 17. On other revisions it stores the request at `0x20004c20`, which goes to the input MCU in its stream request (command `0x37`). None of this depends on the host.
+- **Ready signal.** `{WRLS}: Failed to receive ready signal from host` is harmless for the LEDs. The wireless thread waits 100 ms for register `0x09` at start, then carries on. A late write only logs `Received unexpected ready signal`.
 
-## Not yet verified
+### Keeping the configuration applied
 
-- Why system time never becomes valid, or whether something else gates the LEDs. The leading suspects are the missing host "ready signal" and the constellation-cadence downlink.
-- That the unknown constant (controller time vs beacon timestamp, plus capture latencies) lies within ±450 µs.
-- That XRService can bootstrap our 8-LED model at all.
-- The fastest way to settle the first two is a camera-level check of the controller-exposure frames: diagnostic only, as with qtap.
+`app/stream.cpp` sends the ready write `0x09` on connection. It checks or writes the configured LED values about 200 ms later, then retries early once in case the first write was lost. It uses notification 11 to confirm the values from `--led-period/--led-ontime/--led-delay` (default `33333/75/-9`) and checks them once a second after confirmation. The controller keeps a written configuration across reconnects and loses it when it resets.
+
+Clock acquisition uses 25 ms strobes until the first fit and 100 ms strobes thereafter. When the cameras are already streaming, the service gives the first fit up to 500 ms before accepting a controller. Roy can set phase directly before its first accept. After that it slews to protect the controller's time translator. Roy records the on-air beacon timestamp with each received packet so the host can decrypt connection requests during that slew.
+
+After controllers can connect, corrections larger than 100 µs move the pulse centre through register 0x28 on both controllers. This lets the LEDs follow a new exposure phase after the cameras pause or restart while the radio clock continues to follow slow drift. Phase lock uses the tracking cadence of 33,333 µs. Custom LED periods run without phase lock for diagnostics.
+
+The default on-time is the firmware maximum, 75 µs. That is twice the 37.2 µs exposure of the controller cameras, which gives the phase lock about ±19 µs of slack.
+
+## Live result (2026-12-08)
+
+The driver passed the time-sync handle with `kernel.yama.ptrace_scope=1`. At the default 75 µs on-time and zero trim, XRService matched all eight Touch Plus LEDs and returned changing 6DoF poses.
 
 `timestamp_adjust` is an int32 that grows by about 36 µs/s to follow the host clock, so it overflows after about 16 hours. Widen it before relying on long sessions.
 
@@ -71,7 +79,7 @@ Beacon connection-layer payload (after the 6-byte timestamp, Roy `p[17]` onward)
 - SyncBoss "Sending constellation cadence [P, D]" is host-interface packet type 0x6a to the
   headset SoC over SPI (0x23e24, `host_interface.c`). It is not sent to the controller.
 
-### What this means for the dark LEDs
+### What this meant for the dark LEDs (superseded: see "The LEDs fire under Roy")
 
 The irled manager init (0x16e68) already stores the default config (33333 / 19 / -9) at
 0x200069f8, so the LEDs do not need a host write to start. The LED thread (0x1554c) waits for

@@ -186,3 +186,10 @@ class ClockMap:
             self.offset = candidate
             self.best_age = seconds
         return seconds + self.offset
+
+    def peek(self, timestamp: int) -> float:
+        """Map a timestamp near the last one converted, earlier or later, without updating the map."""
+        if self.last is None or self.offset is None:
+            raise ValueError("no timestamp converted yet")
+        delta = ((timestamp - self.last + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+        return (self.unwrapped + delta) * 1e-6 + self.offset

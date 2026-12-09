@@ -2,6 +2,8 @@
 
 Written 2026-12-04. Read [steamvr-driver.md](steamvr-driver.md), [pulsar-host.md](pulsar-host.md) and [quest-tracking.md](quest-tracking.md) first.
 
+This is the original investigation. The current implementation uses the [XRService controller queues](xrservice-controller-queues.md) and [LED phase lock](led-phase-lock.md).
+
 ## Goal and constraint
 
 The right Touch Plus works in SteamVR with 3DoF orientation and an elbow model for position. The goal is real position from constellation (IR LED) tracking.
@@ -35,9 +37,9 @@ On the Quest side, `libsyncboss.so` `syncboss_input_get_led_config` (`0x533a0`) 
 
 ## Code changed in this session (not built or tested on hardware)
 
-- `roy/host.c`: new mailbox fields `0x68 timestamp_adjust` (int32 µs added to every beacon timestamp) and `0x6c beacon_timestamp`. `decrypt_uplink()` now uses the latched timestamp of the current beacon. Reserved space dropped from 0x18 to 0x10 bytes, so the offsets are unchanged.
+- `roy/host.cpp`: new mailbox fields `0x68 timestamp_adjust` (int32 µs added to every beacon timestamp) and `0x6c beacon_timestamp`. `decrypt_uplink()` now uses the latched timestamp of the current beacon. Reserved space dropped from 0x18 to 0x10 bytes, so the offsets are unchanged.
 - `roy/host.py`: `Host.timestamp_adjust` and `Host.set_timestamp_adjust(us)`. `timestamp()` includes the adjustment, and `start()` zeroes `0x68`.
-- `service/nice_touch_service.py`: `PhaseControl` reads `/dev/shm/nice-touch-right-phase` (an integer, µs) every 5 ms or more and applies it when it changes.
+- `app/phase.cpp`: the phase lock reads the trim in µs from `/dev/shm/nice-touch-right-phase` and applies it to the exposure target.
 - `tracking/ir_cam.{h,c}`, `tracking/ir_sweep.c` and `tracking/ir_capture.c`: **diagnostic-only** tools that read XRService's camera buffers with `pidfd_getfd`. `ir_sweep` steps the phase file and reports blobs in the short frames. It was never run with the controller in view. They need `kernel.yama.ptrace_scope=0`, which was set this session with sudo and lasts until reboot. vrserver is XRService's parent and would not need it. `tracking/` was rsynced to `frame:~/nice-touch/tracking/`, and `ir_capture` built there. When run, it got 0 frames because the cameras stop while the headset is idle or not worn.
 
 Verify the host changes on hardware before relying on them. Run `python3 -m roy.host` with `roy/with-radio.sh` and confirm the controller still connects and decrypts with `timestamp_adjust` = 0 and with a non-zero value.
@@ -53,7 +55,7 @@ Verify the host changes on hardware before relying on them. Run `python3 -m roy.
 1. **Decode the SPI protocol between Roy and driver_cv.** Use both sides: `CRoyDongle::SendAndReceiveImpl` and `SpiThreadFunc` in `driver_cv.so`, and the `host_control`/SPIS handler in `roy_dongle_fw.bin`. The messages needed are dongle device info, the pairing table, controller connect and disconnect, the device-JSON read, IMU and input reports, LED control (`ITrackedControllerLedControl`, "First LED frame scheduled") and timesync.
    - A capture of a real Frame controller session would help a lot. Ask the user to stop `nice-touch.service`, let SteamVR reprogram Roy, and connect a Frame controller. Then read `vrserver.txt`, the `roy/<serial>.json` cache and the XRService log.
 2. **Find what XRService assumes about controller LEDs.** It might need a fixed LED count (18), a blink or ID pattern, or the FeatureNN or GripNet models, which are trained on the Frame controller's shape. If it hard-requires a Frame-style LED arrangement, tell the user before going further. The fallback, also within "built-in tracking with a different model", would be feeding LED observations into XRService some other way.
-3. **Implement the emulation in the Roy RAM program** (`roy/host.c` plus the service). Roy must act as the SPI slave towards driver_cv. Note that driver_cv owns the SPI port and DRDY, while the service only uses SWD and reset. The emulated device presents the Touch Plus as a controller and serves a JSON built from the Quest calibration. It streams the IMU in Valve's report format and passes buttons. It maps driver_cv's LED timing onto Pulsar LED phase, either by decoding the downlink property-`0x28` write or through `timestamp_adjust`. Vrserver also reprograms Roy on start and holds `/tmp/roy_dongle_program.lock`; see steamvr-driver.md for how the service handles that today.
+3. **Implement the emulation in the Roy RAM program** (`roy/host.cpp` plus the service). Roy must act as the SPI slave towards driver_cv. Note that driver_cv owns the SPI port and DRDY, while the service only uses SWD and reset. The emulated device presents the Touch Plus as a controller and serves a JSON built from the Quest calibration. It streams the IMU in Valve's report format and passes buttons. It maps driver_cv's LED timing onto Pulsar LED phase, either by decoding the downlink property-`0x28` write or through `timestamp_adjust`. Vrserver also reprograms Roy on start and holds `/tmp/roy_dongle_program.lock`; see steamvr-driver.md for how the service handles that today.
 4. Convert the Touch Plus `ModelPoints`/`ImuPosition` to the Frame JSON convention (metres, and the controller axis frame). Check this against how the Frame base JSON places its IMU and LEDs.
 
 ## Hardware access

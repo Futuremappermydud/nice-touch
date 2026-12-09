@@ -51,7 +51,7 @@ Start the Quest’s controller-pairing flow while `logcat` is running. This capt
 
 ## Steam Frame implementation
 
-The Roy program runs in the radio’s RAM. Stock SteamVR uses `/dev/spidev0.1` for its controller traffic and programs Roy over SWD at startup. The pairing tool uses the same on-board SWD connection to load a temporary program. OpenOCD uses `linuxgpiod` on GPIO chip 9, with SWCLK on 51, SWDIO on 50, and reset on 164. The Frame’s `steamos` user had access through the `gpiod` group. See [the OpenOCD configuration](../roy/swd.cfg) and [the radio program](../roy/listen.c).
+The Roy program runs in the radio’s RAM. Stock SteamVR uses `/dev/spidev0.1` for its controller traffic and programs Roy over SWD at startup. The pairing tool uses the same on-board SWD connection to load a temporary program. OpenOCD uses `linuxgpiod` on GPIO chip 9, with SWCLK on 51, SWDIO on 50, and reset on 164. The Frame’s `steamos` user had access through the `gpiod` group. See [the OpenOCD configuration](../roy/swd.cfg) and [the radio program](../roy/listen.cpp).
 
 The program listens for device-management advertisements on **2402 MHz** using Nordic 2 Mbit mode and a 3-byte CRC. It uses the low 32 bits of the selected controller’s 64-bit advertisement ID as the radio base address for a session on **2426 MHz**. It checks the full 64-bit ID before switching channels. A live discovery test received 268 CRC-valid advertisements and two CRC failures. The capture decoder prints the controller ID and type without printing the rest of the advertisement by default.
 
@@ -83,7 +83,8 @@ Put the controller into pairing mode during the capture. Use the printed 64-bit 
 
 ```bash
 bash roy/capture.sh 30
-bash roy/with-radio.sh python3 -m roy.pair CONTROLLER_ID --bond touch-plus.bond.json --timeout 45
+make build/nice-touch-pair build/listen.elf
+bash roy/with-radio.sh ./build/nice-touch-pair CONTROLLER_ID --bond touch-plus.bond.json --timeout 45
 ```
 
 Run the second command while the selected controller is in pairing mode. Use `--probe` in place of `--bond touch-plus.bond.json` to test the device-management link without writing a bond. If a pairing write loses its reply, the bond file retains the generated keys with `confirmed` set to `false`.

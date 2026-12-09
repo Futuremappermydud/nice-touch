@@ -3,3 +3,6 @@ __pycache__/
 *.bond.json
 quest-extract/
 steamvr/nice_touch/bin/
+steamvr/nice_touch/resources/input/vrcompositor_bindings_touch_plus.json
+
+/build/

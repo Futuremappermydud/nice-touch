@@ -1,6 +1,6 @@
 """Diagnostic: sweep the LED phase trim and watch whether XRService tracks the Touch Plus.
 
-Needs nice-touch.service running with the phase lock (service/phase_lock.py), the nice_touch
+Needs nice-touch.service running with the phase lock (app/phase.cpp), the nice_touch
 driver feeding XRService, the headset worn and the controller in view. For each trim
 it reports how many XRService poses were fresh and the controller-tracking log lines.
 

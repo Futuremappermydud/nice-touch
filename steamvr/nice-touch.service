@@ -5,8 +5,8 @@ BindsTo=steamvr.service
 
 [Service]
 Type=simple
-WorkingDirectory=%h/nice-touch
-ExecStart=/usr/bin/python3 -u -m service.nice_touch_service
+WorkingDirectory=%h/.local/share/nice-touch
+ExecStart=%h/.local/share/nice-touch/build/nice-touch-service
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=10

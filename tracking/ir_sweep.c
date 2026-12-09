@@ -5,7 +5,7 @@
 //   ir_sweep dump DIR SECONDS          save every frame as PGM
 //
 // The phase is the beacon timestamp adjustment in µs, written to PHASE_FILE for
-// service/nice_touch_service.py to pass to Roy. Output is CSV on stdout.
+// the Nice Touch service to pass to Roy. Output is CSV on stdout.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

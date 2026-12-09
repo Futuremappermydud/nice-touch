@@ -78,6 +78,6 @@ class ControllerState:
 
 
 def imu_sample(data: bytes) -> tuple[int, tuple[int, ...]]:
-    """Return the timestamp and the raw accel and gyro counts of an ID 1 sample (scales in service/imu_fusion.py)."""
+    """Return the timestamp and the raw accel and gyro counts of an ID 1 sample (scales in tracking/imu_fusion.py)."""
     timestamp = struct.unpack_from("<I", data)[0]
     return timestamp, struct.unpack_from("<6h", data, 6)
