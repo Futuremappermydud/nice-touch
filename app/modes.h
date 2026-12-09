@@ -19,7 +19,7 @@ struct FrameController {
 struct Decision { bool quest, handover, probe, scan; };
 
 class Modes {
-    double frame_last_seen;
+    double frame_last_seen, hold_until = -1e9;
     bool connected() const;
     void note(double now, std::string message);
     void switch_to(std::string pair, double now, std::string message);
@@ -38,6 +38,8 @@ public:
     void adverts(const std::vector<std::pair<std::string, uint32_t>>& counts, double now);
     void touch_woke(const std::string& side, double now);
     void quest_started(double now);
+    // Keeps automatic switching from acting on the Frame controllers' state until the given time.
+    void hold(double until) { hold_until = until; }
     Decision decide(double now);
 };
 

@@ -79,13 +79,17 @@ The confirmed bond is stored on the Frame at `~/.local/state/nice-touch/right-to
 
 Run from the checkout on the Frame as `steamos`. The commands use Python 3 with dependencies from [`requirements.txt`](../requirements.txt), Clang with the `arm-none-eabi` target, `ld.lld`, OpenOCD with `linuxgpiod`, `flock`, and the SteamVR user service. If `cryptography` is missing, install the requirements in a virtual environment and run the commands with that Python.
 
-Put the controller into pairing mode during the capture. Use the printed 64-bit controller ID in the follow-up command and put the controller into pairing mode again if needed. Choose a new bond output path.
+The usual way to pair is the **Pair** button in the Nice Touch app, or `nice-touch-ctl pair` (`pair cancel` stops it). The service then owns Roy for up to a minute, loads the listener with no target, and pairs each Touch Plus it hears in pairing mode: hold Menu and Y on the left controller or Meta and B on the right until the light blinks. Bit 16 of the advertisement's type word gives the hand (left `0x10001601`, right `0x10011601`), so the bond lands in `left-touch-plus.bond.json` or `right-touch-plus.bond.json` under `~/.local/state/nice-touch`. A second controller shares the first one's host ID and network key, which the dual-controller host requires. Each success extends the window by 20 seconds for the other hand; a controller gets three tries. The Steam Frame controllers drop off while pairing runs and return when Roy is reset.
+
+To pair by hand, find the controller ID first, then pair it with a new bond path. Put the controller into pairing mode for both steps.
 
 ```bash
-bash roy/capture.sh 30
 make build/nice-touch-pair build/listen.elf
+bash roy/with-radio.sh ./build/nice-touch-pair --scan 30
 bash roy/with-radio.sh ./build/nice-touch-pair CONTROLLER_ID --bond touch-plus.bond.json --timeout 45
 ```
+
+The reply's register field is not checked against the request: replies to the key exchange did not echo it in the live test, and the listener already matches the sequence number.
 
 Run the second command while the selected controller is in pairing mode. Use `--probe` in place of `--bond touch-plus.bond.json` to test the device-management link without writing a bond. If a pairing write loses its reply, the bond file retains the generated keys with `confirmed` set to `false`.
 

@@ -7,7 +7,7 @@ Pairs Quest 3 Touch Plus controllers using the Steam Frame’s built-in Roy radi
 | Milestone | Result |
 | --- | --- |
 | Roy discovery | Captured 268 CRC-valid advertisements from the right Touch Plus controller |
-| Roy secure bond | The right controller acknowledged the bond write. A confirmed bond is saved on the Frame |
+| Roy secure bond | Both controllers pair from the Nice Touch app, which tells left from right by itself and saves confirmed bonds on the Frame |
 | Normal Pulsar input on Frame | Working on the right controller. Roy beacons as the bonded host, accepts the connection, and decrypts the controller's buttons, touches, trigger, grip, thumbstick, battery, and IMU stream |
 | SteamVR driver | The right controller appears as an Oculus Touch controller with Touch Plus inputs and model. The Frame's built-in constellation tracker supplies position and orientation, with an elbow model as a fallback |
 | Quest calibration | Pulled both controllers’ factory and runtime records, decoded the JSON, and pulled the headset’s factory and online calibration |
@@ -42,7 +42,7 @@ Build the native binaries and Roy firmware with `make app`. The build requires a
 
 - `./build/nice-touch` opens the controller manager.
 - `./build/nice-touch-ctl` shows status and changes switching mode.
-- `./build/nice-touch-pair` pairs a controller and writes a confirmed bond.
+- Pair a Touch Plus with the **Pair** button in the app or `./build/nice-touch-ctl pair`, then hold Menu and Y (left) or Meta and B (right) until the light blinks. `./build/nice-touch-pair` scans for and pairs a controller by hand.
 - `bash roy/capture.sh` runs the radio discovery probe. Run Python probes from the checkout root, for example `python3 -m roy.host` for a standalone link diagnostic. The standalone Python test probes use `cryptography` from `requirements.txt`. The installed app and service run without Python.
 
 Device extracts are local under `quest-extract/`. Confirmed bonds contain keys and live on the Frame.

@@ -50,6 +50,15 @@ void describe(const Json& status) {
         if (const auto link = optional<double>(touch, "link")) std::cout << ", link " << percentage(*link);
         std::cout << '\n';
     }
+    const auto pairing = status.value("pairing", Json::object());
+    const auto pair_state = pairing.value("state", "off");
+    if (pair_state != "off") {
+        std::cout << "Pairing: " << pair_state;
+        if (!pairing.value("side", Json()).is_null()) std::cout << " (" << pairing["side"].get<std::string>() << ")";
+        for (const auto& side : pairing.value("paired", Json::array())) std::cout << ", paired " << side.get<std::string>();
+        if (const auto left = optional<int>(pairing, "seconds_left")) std::cout << ", " << *left << " s left";
+        std::cout << '\n';
+    }
     const auto& events = status.at("events");
     if (!events.empty()) std::cout << "Recent:\n";
     for (size_t i = events.size() > 5 ? events.size() - 5 : 0; i < events.size(); ++i)
@@ -63,7 +72,7 @@ int main(int argc, char** argv) {
         for (int i = 1; i < argc; ++i) {
             const std::string value = argv[i];
             if (value == "--help") {
-                log("Usage: nice-touch-ctl [status [--json] | auto | frame | quest | use frame|quest]");
+                log("Usage: nice-touch-ctl [status [--json] | auto | frame | quest | use frame|quest | pair [cancel|dismiss]]");
                 return 0;
             }
             if (value == "--json") json = true;
@@ -74,6 +83,8 @@ int main(int argc, char** argv) {
         if (action == "status" && args.size() <= 1) command = {{"cmd", "status"}};
         else if (mode_name(action) && args.size() == 1) command = {{"cmd", "mode"}, {"mode", action}};
         else if (action == "use" && args.size() == 2 && pair_name(args[1])) command = {{"cmd", "use"}, {"pair", args[1]}};
+        else if (action == "pair" && args.size() <= 2)
+            command = {{"cmd", "pairing"}, {"action", args.size() == 2 ? args[1] : "start"}};
         else throw std::runtime_error("invalid command; see nice-touch-ctl --help");
         const auto reply = request(command);
         require(truth(reply, "ok"), reply.value("error", "command failed"));

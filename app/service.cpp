@@ -1,5 +1,6 @@
 #include "control.h"
 #include "frame.h"
+#include "pairing.h"
 #include "phase.h"
 #include "stream.h"
 #include "wake_radio.h"
@@ -20,12 +21,11 @@ struct Options {
     fs::path bond = right_bond, state = right_state;
     std::optional<fs::path> secondary;
     std::string hand = "right";
-    bool swd = false, roy_shared = false;
+    bool swd = false, roy_shared = false, custom_bond = false, custom_state = false;
     LedSettings leds;
 };
 Options options(int argc, char** argv) {
     Options result;
-    bool custom_state = false;
     for (int i = 1; i < argc; ++i) {
         const std::string option = argv[i];
         auto value = [&]() -> std::string {
@@ -39,9 +39,9 @@ Options options(int argc, char** argv) {
             require(end == argument.size(), "expected an integer for " + option);
             return number;
         };
-        if (option == "--bond") result.bond = value();
+        if (option == "--bond") { result.bond = value(); result.custom_bond = true; }
         else if (option == "--left-bond") result.secondary = value();
-        else if (option == "--state") { result.state = value(); custom_state = true; }
+        else if (option == "--state") { result.state = value(); result.custom_state = true; }
         else if (option == "--hand") result.hand = value();
         else if (option == "--swd") result.swd = true;
         else if (option == "--roy-shared") result.roy_shared = true;
@@ -51,12 +51,10 @@ Options options(int argc, char** argv) {
         else throw std::runtime_error("unknown option " + option);
     }
     require(result.hand == "left" || result.hand == "right", "--hand must be left or right");
-    if (result.hand == "left" && !custom_state) result.state = left_state;
+    if (result.hand == "left" && !result.custom_state) result.state = left_state;
     if (result.secondary)
         require(result.hand == "right" && result.state != left_state,
                 "--left-bond requires a right primary controller and a separate state file");
-    else if (result.hand == "right" && result.bond == right_bond && result.state != left_state && fs::exists(left_bond))
-        result.secondary = left_bond;
     result.leds.validate();
     return result;
 }
@@ -75,26 +73,49 @@ Fd instance_lock() {
     return fd;
 }
 double rounded(double value) { return std::nearbyint(value * 1000) / 1000; }
+// Picks the bonds to host from what is paired now. Without --bond the service also runs with no bond
+// at all, so the app can pair the first controller; a lone left controller is hosted on its own.
+std::optional<Options> paired(Options args) {
+    if (!args.custom_bond && !args.secondary && !args.custom_state && args.hand == "right"
+        && !fs::exists(right_bond) && fs::exists(left_bond)) {
+        args.bond = left_bond;
+        args.hand = "left";
+        args.state = left_state;
+    }
+    if (!args.custom_bond && !fs::exists(args.bond)) return std::nullopt;
+    if (!args.secondary && args.hand == "right" && args.bond == right_bond && args.state != left_state && fs::exists(left_bond))
+        args.secondary = left_bond;
+    return args;
+}
+fs::path bond_path(const std::string& side) { return side == "left" ? left_bond : right_bond; }
+
+struct PairingState {
+    std::string state = "off";  // off, searching, pairing, done, failed, cancelled
+    std::string side;           // the hand being paired right now
+    std::vector<std::string> paired;
+    double deadline = 0, finished = 0;
+    bool active() const { return state == "searching" || state == "pairing"; }
+};
 
 class Service {
+    const Options requested;
     Options args;
-    Bond bond;
-    std::optional<Bond> secondary;
+    std::optional<Bond> bond, secondary;
     Fd lock = instance_lock();
     Modes modes{saved_mode(), now()};
     Control control;
     LocalSocket haptics{"haptics.sock", SOCK_DGRAM};
     KnownControllers known;
     SteamVrPower power;
-    Publisher primary;
-    std::unique_ptr<Publisher> left;
+    std::unique_ptr<Publisher> primary, left;
     std::vector<ControllerStream> streams;
     std::vector<std::string> scanning;
     std::set<uint64_t> recent;
     std::string radio_error, probe_error, probe_state = "off";
     std::optional<int> period;
     std::optional<double> fallback;
-    bool handover = false;
+    bool handover = false, pair_requested = false, pair_cancel = false;
+    PairingState pairing;
     double next_report = 0, next_status = 0, retry_radio = 0, retry_probe = 0;
     double wall_base = wall() - now();
 
@@ -107,7 +128,7 @@ class Service {
     Json status(double time) const {
         Json quest = Json::array(), frame = Json::array(), events = Json::array();
         for (const std::string side : {"left", "right"}) {
-            const Bond* paired = side == args.hand ? &bond : side == "left" && secondary ? &*secondary : nullptr;
+            const Bond* paired = side == args.hand && bond ? &*bond : side == "left" && secondary ? &*secondary : nullptr;
             const auto it = std::find_if(streams.begin(), streams.end(), [&](const auto& stream) { return stream.side == side; });
             const bool live = it != streams.end() && it->connected;
             quest.push_back({{"side", side}, {"paired", paired != nullptr}, {"id", paired ? Json(paired->serial) : Json()},
@@ -136,21 +157,48 @@ class Service {
                 {"watching_frame", !scanning.empty() && modes.mode == "auto"},
                 {"watching_quest", modes.owner == "frame" && modes.mode == "auto" ? probe_state : "off"},
                 {"probe_period_ms", period ? Json(*period / 1000) : Json()}, {"probe_error", probe_error},
+                {"pairing", {{"state", pairing.state}, {"side", pairing.side.empty() ? Json() : Json(pairing.side)},
+                             {"paired", pairing.paired},
+                             {"seconds_left", pairing.active() ? Json(int(std::ceil(std::max(0.0, pairing.deadline - time)))) : Json()}}},
                 {"frame", frame}, {"quest", quest}, {"events", events}};
     }
-    Decision tick(double time) {
+    void commands(double time) {
         for (const auto& command : control.drain()) {
             if (command["cmd"] == "mode") {
                 const auto value = command["mode"].get<std::string>();
                 write_json(settings_path, {{"mode", value}});
                 modes.set_mode(value, time);
                 log("mode set to " + value);
+            } else if (command["cmd"] == "pairing") {
+                const auto action = command["action"].get<std::string>();
+                if (action == "start" && !pairing.active()) {
+                    pair_requested = true;
+                    pairing = {};
+                    pairing.state = "searching";
+                    pairing.deadline = time + 60;
+                    log("pairing requested");
+                } else if (action == "cancel" && pairing.active()) {
+                    pair_cancel = true;
+                } else if (action == "dismiss" && !pairing.active()) {
+                    pairing = {};
+                }
             } else {
                 const auto value = command["pair"].get<std::string>();
                 modes.request(value, time);
                 log("switch to " + value + " requested");
             }
         }
+        if (!pairing.active() && pairing.state != "off" && time - pairing.finished >= 120) pairing = {};
+    }
+    void publish(double time) {
+        if (time < next_status) return;
+        next_status = time + .25;
+        auto value = status(time);
+        control.publish(value);
+        try { atomic_write(runtime_dir() / "status.json", value.dump()); } catch (const std::exception&) {}
+    }
+    Decision tick(double time) {
+        commands(time);
         if (time >= next_report) {
             next_report = time + .5;
             auto report = frame_report(time);
@@ -179,12 +227,7 @@ class Service {
             fallback.reset();
             power.fallback();
         }
-        if (time >= next_status) {
-            next_status = time + .25;
-            auto value = status(time);
-            control.publish(value);
-            try { atomic_write(runtime_dir() / "status.json", value.dump()); } catch (const std::exception&) {}
-        }
+        publish(time);
         return decision;
     }
     void receive_haptics() {
@@ -203,7 +246,7 @@ class Service {
     void quest_session() {
         RadioLock radio_lock;
         RoyLink link;
-        Host host(link, bond, secondary);
+        Host host(link, *bond, secondary);
         struct Reset {
             RoyLink& link;
             ~Reset() { link.reset(); }
@@ -216,7 +259,7 @@ class Service {
         radio_error.clear();
         scanning = targets;
         streams.reserve(2);
-        streams.emplace_back(host, primary, args.leds, args.hand);
+        streams.emplace_back(host, *primary, args.leds, args.hand);
         if (host.second && left) streams.emplace_back(*host.second, *left, args.leds, "left");
         struct Clear {
             Service& service;
@@ -226,7 +269,7 @@ class Service {
                     if (stream.connected) service.recent.insert(stream.host.bond.id);
                 service.streams.clear();
                 service.scanning.clear();
-                service.primary.disconnect();
+                service.primary->disconnect();
                 if (service.left) service.left->disconnect();
             }
         } clear{*this};
@@ -250,8 +293,8 @@ class Service {
                 next_summary += 60;
                 for (const auto& stream : streams) log(stream.side + ": " + stream.host.summary());
             }
-            if (!tick(time).quest) {
-                log("handing Roy to the Frame controllers: " + modes.reason);
+            if (!tick(time).quest || pair_requested) {
+                log("handing Roy to " + (pair_requested ? std::string("pairing") : "the Frame controllers: " + modes.reason));
                 return;
             }
             receive_haptics();
@@ -264,7 +307,7 @@ class Service {
         }
     }
     void wake_session() {
-        WakeRadio radio(bond);
+        WakeRadio radio(*bond);
         MotionMonitor motion;
         TouchWake wake(recent);
         std::ofstream heard_log("/dev/shm/nice-touch-probe.log");
@@ -279,7 +322,7 @@ class Service {
         while (!stopping) {
             sleep(.1);
             const double time = now();
-            if (!tick(time).probe) return;
+            if (!tick(time).probe || pair_requested) return;
             motion.poll(time);
             period = probe_period(motion.motion(indices(), time));
             if (period != resting_period) resting_since = -1;
@@ -294,7 +337,7 @@ class Service {
             last = time;
             if (response.packet) {
                 const uint64_t id = response.controller.value_or(0);
-                const std::string side = id == bond.id ? args.hand : secondary && id == secondary->id ? "left" : "";
+                const std::string side = id == bond->id ? args.hand : secondary && id == secondary->id ? "left" : "";
                 const bool woke = !side.empty() && wake.heard(id, quick);
                 heard_log << std::fixed << std::setprecision(2) << time << " clock " << wake.clock << ' '
                           << (side.empty() ? hex(id, 16) : side) << " period " << period.value_or(0)
@@ -319,25 +362,142 @@ class Service {
             }
         }
     }
-public:
-    explicit Service(Options options)
-        : args(std::move(options)), bond(load_bond(args.bond)),
-          secondary(args.secondary ? std::optional<Bond>(load_bond(*args.secondary)) : std::nullopt),
-          primary(args.state, args.hand == "right", args.roy_shared) {
-        require(!secondary || (secondary->host == bond.host && secondary->network == bond.network && secondary->id != bond.id),
-                "dual controllers require distinct IDs on the same Pulsar network");
-        for (const auto& [serial, role] : known.roles) modes.frames[serial].role = role;
-        recent.insert(bond.id);
-        if (secondary) {
-            recent.insert(secondary->id);
-            left = std::make_unique<Publisher>(left_state, 0, args.roy_shared);
+    void load_bonds() {
+        primary.reset();
+        left.reset();
+        bond.reset();
+        secondary.reset();
+        args = requested;
+        modes.quest_paired = false;
+        const auto selected = paired(requested);
+        if (!selected) {
+            log("no Touch Plus paired yet");
+            return;
         }
+        try {
+            auto first = load_bond(selected->bond);
+            auto second = selected->secondary ? std::optional<Bond>(load_bond(*selected->secondary)) : std::nullopt;
+            require(!second || (second->host == first.host && second->network == first.network && second->id != first.id),
+                    "dual controllers require distinct IDs on the same Pulsar network");
+            args = *selected;
+            bond = std::move(first);
+            secondary = std::move(second);
+        } catch (const std::exception& error) {
+            if (requested.custom_bond || requested.secondary) throw;
+            log("cannot use the saved pairing: " + std::string(error.what()));
+            return;
+        }
+        primary = std::make_unique<Publisher>(args.state, args.hand == "right", args.roy_shared);
+        if (secondary) left = std::make_unique<Publisher>(left_state, 0, args.roy_shared);
+        recent.insert(bond->id);
+        if (secondary) recent.insert(secondary->id);
+        modes.quest_paired = true;
+        log("hosting the " + args.hand + (secondary ? " and left" : "") + " Touch Plus");
+    }
+    // While pairing, the Frame controllers are off the radio, so their state says nothing about switching.
+    void pairing_tick() {
+        const double time = now();
+        commands(time);
+        publish(time);
+    }
+    bool pair_one(Pairing& radio, const Advert& advert) {
+        const auto side = advert.side();
+        pairing.state = "pairing";
+        pairing.side = side;
+        next_status = 0;
+        pairing_tick();
+        const auto target = bond_path(side), other = bond_path(side == "left" ? "right" : "left");
+        const auto staged = state_dir() / ("." + side + "-touch-plus.bond.json.pairing");
+        try {
+            fs::create_directories(state_dir());
+            fs::permissions(state_dir(), fs::perms::owner_all, fs::perm_options::replace);
+            fs::remove(staged);
+            std::optional<Bond> share;
+            if (fs::exists(other)) {
+                try { share = load_bond(other); } catch (const std::exception& error) {
+                    log("pairing: not sharing the " + std::string(side == "left" ? "right" : "left") + " pairing: " + error.what());
+                }
+            }
+            radio.connect(advert.id, 15);
+            radio.bond(advert.id, staged, share);
+            fs::rename(staged, target);
+            pairing.paired.push_back(side);
+            log("pairing: " + side + " Touch Plus " + hex(advert.id, 16) + " paired");
+            return true;
+        } catch (const std::exception& error) {
+            std::error_code ignored;
+            fs::remove(staged, ignored);
+            if (stopping || pair_cancel) throw;
+            log("pairing: " + side + " Touch Plus " + hex(advert.id, 16) + " failed: " + error.what());
+            return false;
+        }
+    }
+    void pair_session() {
+        pair_requested = false;
+        if (handover) {
+            handover = false;
+            fallback.reset();
+            power.end();
+        }
+        modes.handover_since.reset();
+        primary.reset();
+        left.reset();
+        log("pairing: listening for a Touch Plus in pairing mode");
+        try {
+            Pairing radio([this] { pairing_tick(); return stopping || pair_cancel; });
+            radio.discover();
+            std::set<uint64_t> known_ids;
+            std::map<uint64_t, int> attempts;
+            for (const auto& side : {"left", "right"}) {
+                try { if (fs::exists(bond_path(side))) known_ids.insert(load_bond(bond_path(side)).id); }
+                catch (const std::exception&) {}
+            }
+            while (!stopping && !pair_cancel && now() < pairing.deadline) {
+                pairing_tick();
+                std::optional<Advert> found;
+                for (const auto& advert : radio.adverts()) {
+                    const bool done = std::find(pairing.paired.begin(), pairing.paired.end(), advert.side()) != pairing.paired.end();
+                    if (!found && !done && !known_ids.count(advert.id) && attempts[advert.id] < 3) found = advert;
+                }
+                if (found) {
+                    ++attempts[found->id];
+                    if (pair_one(radio, *found)) {
+                        known_ids.insert(found->id);
+                        // Leave time to put the other controller into pairing mode.
+                        pairing.deadline = std::max(pairing.deadline, now() + 20);
+                    }
+                    if (pairing.paired.size() == 2) break;
+                    pairing.state = "searching";
+                    pairing.side.clear();
+                    radio.discover();
+                }
+                sleep(.2);
+            }
+        } catch (const std::exception& error) {
+            if (!stopping && !pair_cancel) log("pairing stopped: " + std::string(error.what()));
+        }
+        pairing.state = !pairing.paired.empty() ? "done" : pair_cancel || stopping ? "cancelled" : "failed";
+        log("pairing " + pairing.state);
+        pairing.side.clear();
+        pairing.finished = now();
+        pair_cancel = false;
+        load_bonds();
+        modes.hold(now() + 15);
+        next_status = 0;
+    }
+public:
+    explicit Service(Options options) : requested(std::move(options)), args(requested) {
+        for (const auto& [serial, role] : known.roles) modes.frames[serial].role = role;
+        load_bonds();
     }
     void run() {
         while (!stopping) {
             const auto time = now();
             const auto decision = tick(time);
-            if (decision.quest && time >= retry_radio) {
+            if (pair_requested) {
+                pair_session();
+                retry_radio = retry_probe = 0;
+            } else if (decision.quest && time >= retry_radio) {
                 try { quest_session(); }
                 catch (const std::exception& error) {
                     radio_error = error.what();

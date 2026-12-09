@@ -20,7 +20,7 @@ driver:
 	$(MAKE) -C steamvr
 $(BUILD):
 	mkdir -p $@
-$(BUILD)/nice-touch-service: app/service.cpp app/control.cpp app/frame.cpp app/modes.cpp app/phase.cpp app/radio.cpp app/stream.cpp app/wake_radio.cpp $(HEADERS) | $(BUILD)
+$(BUILD)/nice-touch-service: app/service.cpp app/control.cpp app/frame.cpp app/modes.cpp app/pairing.cpp app/phase.cpp app/radio.cpp app/stream.cpp app/wake_radio.cpp $(HEADERS) | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -o $@ $(filter %.cpp,$^) $(RADIO_LIBS) -lz
 $(BUILD)/nice-touch: ui/app.cpp $(HEADERS) | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -o $@ $< $(GTK_FLAGS)
@@ -28,7 +28,7 @@ $(BUILD)/nice-touch-vr: app/vr.cpp $(HEADERS) | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -o $@ $< -ldl
 $(BUILD)/nice-touch-ctl: app/ctl.cpp $(HEADERS) | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -o $@ $<
-$(BUILD)/nice-touch-pair: app/pair.cpp app/radio.cpp $(HEADERS) | $(BUILD)
+$(BUILD)/nice-touch-pair: app/pair.cpp app/pairing.cpp app/radio.cpp $(HEADERS) | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -o $@ $(filter %.cpp,$^) $(RADIO_LIBS)
 $(BUILD)/nice-touch-bindings: app/bindings.cpp $(HEADERS) | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -o $@ $<

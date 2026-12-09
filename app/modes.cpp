@@ -115,6 +115,11 @@ void Modes::quest_started(double now) {
 }
 Decision Modes::decide(double now) {
     const bool live = connected();
+    if (!quest_paired) {
+        handover_since.reset();
+        if (owner != "frame") switch_to("frame", now, "no Touch Plus paired");
+        return {false, false, false, false};
+    }
     if (mode == "frame") {
         if (owner != "frame") switch_to("frame", now, "Frame controllers selected");
     } else if (owner == "frame" && handover_since) {
@@ -123,12 +128,12 @@ Decision Modes::decide(double now) {
                                          : "switched to Quest controllers");
     } else if (mode == "quest") {
         if (owner != "quest") switch_to("quest", now, "Quest controllers selected");
-    } else if (owner == "frame" && quest_paired && frame_report_ok && now - since >= 15 && now - frame_last_seen >= 3 && !live) {
+    } else if (owner == "frame" && frame_report_ok && now >= hold_until && now - since >= 15 && now - frame_last_seen >= 3 && !live) {
         switch_to("quest", now, "no Frame controller awake");
     }
     const bool handover = owner == "frame" && handover_since.has_value();
     return {owner == "quest", handover,
-            mode == "auto" && owner == "frame" && !handover && quest_paired && frame_report_ok && live,
+            mode == "auto" && owner == "frame" && !handover && frame_report_ok && live,
             mode == "auto" && owner == "quest" && !frames.empty()};
 }
 std::optional<int> probe_period(const std::optional<std::pair<double, double>>& motion) {

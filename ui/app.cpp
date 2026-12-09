@@ -35,6 +35,7 @@ window.nt { background: #171d25; color: #e6eaee;
 .nt-tag.nt-live.nt-wait-c { background: #e8b23a; }
 
 .nt-row { padding: 18px 0; font-size: 22px; }
+.nt-row.nt-has-btn { padding: 4px 0; }
 .nt-row.nt-sep { border-top: 1px solid rgba(255,255,255,.07); }
 .nt-side { font-weight: 600; color: #e6eaee; }
 .nt-side.nt-down { color: #9aa4b0; }
@@ -124,6 +125,27 @@ GtkWidget* icon(const char* path, const char* fill, int size) {
     gtk_image_set_pixel_size(GTK_IMAGE(image), size);
     return image;
 }
+bool pairing_active(const Json& pairing) {
+    const auto state = pairing.value("state", "off");
+    return state == "searching" || state == "pairing";
+}
+// Names the buttons to hold on each Touch Plus that still needs pairing.
+std::string pairing_advice(const Json& pairing, const Json& touch) {
+    if (!pairing.value("side", Json()).is_null()) return "Keep the controller close until it’s paired.";
+    const auto done = pairing.value("paired", Json::array());
+    bool left = false, right = false;
+    for (const auto& item : touch) {
+        const auto hand = item.value("side", "");
+        if (truth(item, "paired") || std::find(done.begin(), done.end(), hand) != done.end()) continue;
+        (hand == "left" ? left : right) = true;
+    }
+    std::string text = left && !right ? "Hold Menu and Y on the left Touch Plus until its light blinks."
+        : right && !left ? "Hold Meta and B on the right Touch Plus until its light blinks."
+        : "Hold Menu and Y (left) or Meta and B (right) until the light blinks.";
+    if (const auto left_s = optional<int>(pairing, "seconds_left")) text += " Stops in " + std::to_string(*left_s) + " s.";
+    return text;
+}
+
 struct Row {
     GtkWidget* widget = box(14);
     GtkWidget* side = label("", "nt-side");
@@ -133,6 +155,7 @@ struct Row {
     GtkWidget* percent = label("", "nt-pct", false, 1);
     GtkWidget* bar = gtk_level_bar_new_for_interval(0, 1);
     GtkWidget* battery = box(8);
+    GtkWidget* pair = gtk_button_new_with_label("Pair");
 
     explicit Row(bool first) {
         gtk_widget_add_css_class(widget, "nt-row");
@@ -151,11 +174,16 @@ struct Row {
         gtk_level_bar_set_mode(GTK_LEVEL_BAR(bar), GTK_LEVEL_BAR_MODE_CONTINUOUS);
         for (const auto* name : {"low", "high", "full"}) gtk_level_bar_remove_offset_value(GTK_LEVEL_BAR(bar), name);
         for (auto* item : {bolt, percent, bar}) add(battery, item);
-        for (auto* item : {side, connection, battery}) add(widget, item);
+        gtk_widget_add_css_class(pair, "nt-btn");
+        gtk_widget_set_valign(pair, GTK_ALIGN_CENTER);
+        gtk_widget_set_visible(pair, FALSE);
+        for (auto* item : {side, connection, battery, pair}) add(widget, item);
     }
     void update(const Json& entry, const char* text, const char* style, bool up = false, bool pulse = false,
-                std::optional<double> fraction = {}, bool charging = false) {
+                std::optional<double> fraction = {}, bool charging = false, bool pairable = false) {
         const auto hand = optional<std::string>(entry, "side").value_or("");
+        gtk_widget_set_visible(pair, pairable);
+        toggle(widget, "nt-has-btn", pairable);
         toggle(side, "nt-down", !up);
         set_text(side, hand == "left" ? "Left" : hand == "right" ? "Right" : "—");
         toggle(dot, "nt-pulse", pulse);
@@ -205,8 +233,13 @@ public:
         add(widget, button);
         g_signal_connect(button, "clicked", G_CALLBACK(+[](GtkButton*, gpointer data) {
             auto& card = *static_cast<Card*>(data);
-            if (!card.action.empty()) card.send({{"cmd", "use"}, {"pair", card.action}});
+            if (card.action == "cancel-pairing") card.send({{"cmd", "pairing"}, {"action", "cancel"}});
+            else if (!card.action.empty()) card.send({{"cmd", "use"}, {"pair", card.action}});
         }), this);
+        for (auto& row : rows)
+            g_signal_connect(row.pair, "clicked", G_CALLBACK(+[](GtkButton*, gpointer data) {
+                static_cast<Card*>(data)->send({{"cmd", "pairing"}, {"action", "start"}});
+            }), this);
     }
     void update(const Json& status) {
         const std::string mode = status.at("mode");
@@ -214,12 +247,29 @@ public:
         const bool active = quest ? status["owner"] == "quest" : status["owner"] == "frame" && !handover;
         const bool starting = quest && active && status["radio"] != "quest";
         const char* palette = quest ? "nt-quest-c" : "nt-frame-c";
+        const auto pairing = status.value("pairing", Json::object());
+        const bool pairing_now = pairing_active(pairing);
+        const auto touch = status.value("quest", Json::array());
+        const bool any_paired = std::any_of(touch.begin(), touch.end(), [](const Json& item) { return truth(item, "paired"); });
         const char* tag_text = "Standby";
         const char* tag_color = "";
         std::string advice;
         const char* button_text = "Switch now";
         action.clear();
-        if (handover) {
+        if (pairing_now) {
+            if (quest) {
+                tag_text = "Pairing";
+                tag_color = "nt-wait-c";
+                action = "cancel-pairing";
+                button_text = "Cancel";
+                advice = pairing_advice(pairing, touch);
+            } else {
+                tag_text = "Paused";
+                advice = "Back on when pairing ends.";
+            }
+        } else if (quest && !any_paired) {
+            if (mode == "quest") advice = "Pair a Touch Plus to use it.";
+        } else if (handover) {
             tag_text = quest ? "Starting" : "Turning off";
             tag_color = "nt-wait-c";
             if (quest && mode == "auto") {
@@ -237,7 +287,7 @@ public:
         } else {
             advice = quest ? "Off while Steam Frame only is selected." : "Off while Touch Plus only is selected.";
         }
-        toggle(widget, "nt-active", active);
+        toggle(widget, "nt-active", active && !pairing_now);
         set_text(tag, tag_text);
         toggle(tag, "nt-live", *tag_color != '\0');
         color(tag, tag_color);
@@ -255,7 +305,14 @@ public:
             gtk_widget_set_visible(row.widget, i < controllers.size());
             if (i >= controllers.size()) continue;
             const auto& item = controllers[i];
-            if (quest && !truth(item, "paired")) row.update(item, "Not paired with Nice Touch", "nt-off-c");
+            const auto hand = item.value("side", "");
+            const auto just_paired = pairing.value("paired", Json::array());
+            if (quest && pairing_now) {
+                if (pairing.value("side", Json()) == hand) row.update(item, "Pairing…", "nt-wait-c", true, true);
+                else if (truth(item, "paired") || std::find(just_paired.begin(), just_paired.end(), hand) != just_paired.end())
+                    row.update(item, "Paired", palette, true);
+                else row.update(item, "Searching…", "nt-wait-c", false, true);
+            } else if (quest && !truth(item, "paired")) row.update(item, "Not paired", "nt-off-c", false, false, {}, false, true);
             else if (truth(item, "unknown")) row.update(item, "Not found yet", "nt-off-c");
             else if (truth(item, "connected")) {
                 auto charge = optional<double>(item, "battery");
@@ -333,10 +390,15 @@ class Window {
         if (available) {
             const bool using_quest = status.at("owner") == "quest";
             const bool handover = truth(status, "handover");
-            spinning = handover || (using_quest && status["radio"] != "quest");
-            heading = handover ? "Switching to Touch Plus…" : spinning ? "Starting Touch Plus…"
+            const auto pairing = status.value("pairing", Json::object());
+            const bool pairing_now = pairing_active(pairing);
+            spinning = pairing_now || handover || (using_quest && status["radio"] != "quest");
+            heading = pairing_now ? "Pairing Touch Plus…" : handover ? "Switching to Touch Plus…" : spinning ? "Starting Touch Plus…"
                 : using_quest ? "Using Quest Touch Plus" : "Using Steam Frame controllers";
             palette = spinning ? "nt-wait-c" : using_quest ? "nt-quest-c" : "nt-frame-c";
+            if (pairing.value("state", "") == "failed")
+                warnings.emplace_back("No Touch Plus was paired.",
+                    "Hold Menu and Y (left) or Meta and B (right) until the light blinks, then press Pair.");
             if (!truth(status, "driver_report") && status["mode"] == "auto")
                 warnings.emplace_back("Automatic switching is paused.", "Restart SteamVR to turn it back on.");
             if (truth(status, "error") && using_quest)

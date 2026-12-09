@@ -222,6 +222,26 @@ void quick_wake() {
     detector.clock += 1.2;
     assert(detector.heard(1, false));
 }
+void unpaired() {
+    // With nothing paired, every mode stays on the Frame controllers and never powers them off.
+    Modes m("quest", 0);
+    m.quest_paired = false;
+    m.report(report(true, false), 1);
+    auto decision = m.decide(1);
+    assert(!decision.quest && !decision.handover && !decision.probe && m.owner == "frame");
+    m.set_mode("auto", 2);
+    m.request("quest", 2);
+    decision = m.decide(30);
+    assert(!decision.quest && !decision.handover && !m.handover_since);
+
+    // Once paired, a hold keeps auto from switching while the Frame controllers reconnect.
+    m.quest_paired = true;
+    m.report(report(), 30);
+    m.hold(45);
+    assert(!m.decide(44).quest);
+    assert(m.decide(45).quest);
+}
+
 void probe_rates() {
     assert(probe_period({{.005, .02}}) == resting_period);
     assert(probe_period({{.03, .05}}) == 24000);
@@ -238,5 +258,6 @@ int main() {
     wake_detection();
     quick_wake();
     probe_rates();
+    unpaired();
     log("Controller switching tests passed");
 }

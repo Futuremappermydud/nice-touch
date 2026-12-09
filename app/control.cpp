@@ -39,6 +39,10 @@ Json Control::reply(const Json& request) {
     if (cmd == "status") return {{"ok", true}, {"status", status}};
     if (cmd == "mode") require(mode_name(request.at("mode").get<std::string>()), "mode must be one of auto, frame, quest");
     else if (cmd == "use") require(pair_name(request.at("pair").get<std::string>()), "pair must be frame or quest");
+    else if (cmd == "pairing") {
+        const auto action = request.at("action").get<std::string>();
+        require(action == "start" || action == "cancel" || action == "dismiss", "action must be start, cancel or dismiss");
+    }
     else throw std::runtime_error("unknown command " + cmd);
     require(commands.size() < 1024, "too many pending commands");
     commands.push_back(request);
