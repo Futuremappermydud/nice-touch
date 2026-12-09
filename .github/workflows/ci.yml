@@ -5,8 +5,6 @@ on:
     branches: ['**']
     tags: ['**']
   pull_request:
-  release:
-    types: [published]
 
 permissions:
   contents: read
@@ -87,7 +85,7 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           asset=nice-touch-linux-arm64.tar.gz
-          if [[ "$GITHUB_EVENT_NAME" == push ]] && ! gh release view -- "$RELEASE_TAG"; then
+          if ! gh release view -- "$RELEASE_TAG"; then
             if gh release create --verify-tag --generate-notes -- "$RELEASE_TAG" "$asset"; then
               exit 0
             fi

@@ -49,7 +49,7 @@ Device extracts are local under `quest-extract/`. Confirmed bonds contain keys a
 
 ## CI and release builds
 
-GitHub Actions builds and tests the Linux ARM64 app, SteamVR driver, and Roy firmware on every branch push and pull request. Push a tag to publish a GitHub Release with `nice-touch-linux-arm64.tar.gz`, or publish a release in GitHub to attach the archive to that release. Both paths build and test the tagged commit before uploading.
+GitHub Actions builds and tests the Linux ARM64 app, SteamVR driver, and Roy firmware on every branch push and pull request. Push a tag, or publish a release in GitHub with a new tag, to build and test the tagged commit and attach `nice-touch-linux-arm64.tar.gz` to that tag's release. A pushed tag without a release gets one created for it.
 
 Run this as your regular user on the Steam Frame to install or update from the latest GitHub Release.
 
