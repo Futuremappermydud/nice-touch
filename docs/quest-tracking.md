@@ -108,3 +108,34 @@ The initial workspace already had `libtrackingengines.so`, `libhzos_trackinghost
 adb shell 'dumpsys -t 6 tracking' | grep -E \
     'HybridTrackingPipeline|ControllerTrackingGlue|input_tracking.hybrid.enable_imu_only_tracker|model_relative_directory'
 ```
+
+## When the LEDs are not visible
+
+These findings come from static analysis of `libtrackingengines.so` from the same build. The library is stripped. Classes were located through their RTTI names and vtables (`.data.rel.ro` stores plain pointers because the library uses RELR relocations). The parameter values are compiled into a settings builder at `0xab0610` and have not been decoded.
+
+### Controller in camera view, LEDs facing away: image regression
+
+The extended-volume pose regression model (EVPR, `ruby/extended_volume_pose_regression/release`) does not use LED blobs. Its TorchScript source (`ControllerWithAvgPoolInference`) takes image crops from two camera groups, `glacier` and `canyon`, plus the controller's IMU orientation relative to the headset, `R_HmdDevice_Device_input`. It outputs 3D control points on the controller in the headset frame, `points_in_HmdDevice`, with a per-point standard deviation. A Procrustes alignment of the points (`ControlPointAlignment`) gives `T_HmdDevice_Device`. The tracker adds the result as a pose measurement and marks it invalid when its covariance is bad (`EVPR pose measurement has bad covariance`). The exporter's build rule is `hand_detection/scripts/dpe/lib:model_exporter_handbody`.
+
+### Controller out of view: motion models
+
+Each hand has a set of motion models. They share one vtable layout, with the main update method in slot 2:
+
+| Model | vtable | Update | What it does |
+| --- | --- | --- | --- |
+| `BehindBack` | `0x27ab3f0` | `0x1326be0` | Holds the controller at `controllerBbs.lastReliablePositionInHmd`, its last reliable position in the headset frame, transformed by the current head pose. The controller stays fixed relative to the head. Entry depends on the time since the last reliable fix and how far the head has moved since then. Settings: `covarianceForEntrance`, `covarianceForBehindCheck`, `maxAccelRatio`, `maxCovarianceRatioForExitTorso`, `maxCovarianceRatioForExitOther` |
+| `OutOfFoVRotation` | `0x27ab448` | `0x1328240` | Starts from `controllerBbs.lastReliablePositionInWorld`. While active, it places the controller with a torso-relative pivot model (`T_worldFromTorso`, `pivotPosInTorso`, `R_controllerFromElbow`, `controllerPosInElbow`), so rotating the controller swings it about the pivot. A transition phase blends from the previous pose into the model pose |
+| `NearHeadMoving` | `0x27ab230` | `0x7e6780` | Same structure with an elbow model (`elbowPosInTorso`) |
+| `WaistSide` | `0x27ab4f8` | `0x7e4e60` | Not decoded |
+| `AtRest` | `0x27ab0b8` | `0x131f7f0` | Stationary controller. A controller that stops while tracked has its 6DoF pose locked ("Locking 6DoF pose … stationary for {:.2f} seconds"), and one that loses tracking while stationary keeps its last 6DoF pose |
+| `HandOverHand`, `FaceDownWobbling` | `0x27ab288`, `0x27ab4a0` | `0x1322ef0`, `0x132a6d0` | Not decoded |
+
+A separate per-controller state machine (`0x121e0d0`, `0x1224600`) classifies whether the controller is static, loosely static, swinging on its lanyard, or wobbling face down, using button touches and motion. A controller that loses tracking while swinging on its lanyard is hidden: all its tracking flags are cleared.
+
+### Reacquisition
+
+When tracking returns, the output moves from the guessed pose to the tracked pose instead of snapping. The transition velocity (`0x7e62c0`) points along the gap `g` with speed `max(clamp(|g|·gain, v_min, v_max), |g|)` per second. The speed is proportional to the gap and clamped, but always fast enough to close the gap within a second. The log line `Reacquired device {} … jump distance {:.3f} m, behaviorType was {}` reports the gap.
+
+### Other fallbacks
+
+`input_tracking.hybrid.enable_imu_only_tracker` was 0 on the inspected headset, so the bundled IMU-only network (`ruby/imu_only_tracker`) did not run. The function at `0x73fc80` logs "Lost position tracking, waiting for 6DoF reset" and requests a "3dof fallback pose" after a duration threshold.
