@@ -46,5 +46,8 @@ clean:
 
 $(BUILD)/test-modes: tests/modes.cpp app/modes.cpp $(HEADERS) | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -UNDEBUG -o $@ $(filter %.cpp,$^)
-check: $(BUILD)/test-modes
+$(BUILD)/test-update: tests/update.cpp app/update.h | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -UNDEBUG -o $@ $<
+check: $(BUILD)/test-modes $(BUILD)/test-update
 	./$(BUILD)/test-modes
+	./$(BUILD)/test-update

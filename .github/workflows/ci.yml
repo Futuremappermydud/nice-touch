@@ -45,8 +45,18 @@ jobs:
           bash -n steamvr/uninstall.sh
 
       - name: Package the Frame build
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
+          # The app compares VERSION with the latest release's tag to offer updates.
+          if [[ $REF_TYPE == tag ]]; then
+            printf '%s\n' "$REF_NAME" > VERSION
+          else
+            printf 'dev-%s\n' "${GITHUB_SHA::12}" > VERSION
+          fi
           tar -czf "$RUNNER_TEMP/nice-touch-linux-arm64.tar.gz" \
+            VERSION install.sh \
             build/{nice-touch,nice-touch-service,nice-touch-ctl,nice-touch-vr,nice-touch-pair,nice-touch-bindings} \
             build/{host.elf,host-spi.elf,listen.elf,stock-wake.elf} \
             steamvr/{install.sh,uninstall.sh,nice-touch.service} \

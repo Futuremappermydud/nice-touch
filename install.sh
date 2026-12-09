@@ -16,6 +16,12 @@ cleanup_install() {
 main() (
     set -euo pipefail
 
+    # The app passes the release tag it offered; with none, install the latest release.
+    tag=${1-}
+    if [[ -n $tag && ! $tag =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$ ]]; then
+        echo "Not a release tag: $tag" >&2
+        exit 2
+    fi
     if [[ $(uname -sm) != 'Linux aarch64' ]] || (( EUID == 0 )); then
         echo 'Run this installer as your regular user on the Steam Frame.' >&2
         exit 1
@@ -44,11 +50,21 @@ main() (
     trap 'exit 130' INT
     trap 'exit 143' TERM
 
-    url=https://github.com/Futuremappermydud/nice-touch/releases/latest/download/nice-touch-linux-arm64.tar.gz
-    echo 'Downloading the latest Nice Touch release…'
+    releases=https://github.com/Futuremappermydud/nice-touch/releases
+    if [[ -n $tag ]]; then
+        url="$releases/download/$tag/nice-touch-linux-arm64.tar.gz"
+        echo "Downloading Nice Touch $tag…"
+    else
+        url="$releases/latest/download/nice-touch-linux-arm64.tar.gz"
+        echo 'Downloading the latest Nice Touch release…'
+    fi
     curl --fail --silent --show-error --location --retry 3 "$url" -o "$staging/release.tar.gz"
     tar -xzf "$staging/release.tar.gz" -C "$payload"
     [[ -f "$payload/steamvr/install.sh" ]] || { echo 'The release archive is missing its SteamVR installer.' >&2; exit 1; }
+    if [[ -n $tag ]] && ! { [[ -f "$payload/VERSION" ]] && [[ $(<"$payload/VERSION") == "$tag" ]]; }; then
+        echo "The downloaded release is not Nice Touch $tag." >&2
+        exit 1
+    fi
     touch "$payload/$marker"
 
     if [[ -d "$target" ]]; then

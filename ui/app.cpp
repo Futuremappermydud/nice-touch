@@ -1,7 +1,9 @@
 #include "../app/common.h"
+#include "../app/update.h"
 
 #include <gtk/gtk.h>
 #include <deque>
+#include <sys/wait.h>
 
 namespace {
 using namespace nt;
@@ -22,6 +24,11 @@ window.nt { background: #171d25; color: #e6eaee;
     border: 1px solid rgba(232,178,58,.35); }
 .nt-problem-title { font-weight: 700; color: #f3c766; }
 .nt-problem-text { color: #e6d3a8; }
+
+/* update, at the right of the status line */
+.nt-update-title { font-weight: 700; color: #fff; }
+.nt-update-text { color: #9aa4b0; }
+.nt-update-spinner { color: #9aa4b0; }
 
 /* pair cards */
 .nt-card { border-radius: 10px; background: #1f2731; padding: 18px 22px 20px; border: 1px solid #2a3440; }
@@ -144,6 +151,83 @@ std::string pairing_advice(const Json& pairing, const Json& touch) {
         : "Hold Menu and Y (left) or Meta and B (right) until the light blinks.";
     if (const auto left_s = optional<int>(pairing, "seconds_left")) text += " Stops in " + std::to_string(*left_s) + " s.";
     return text;
+}
+
+struct Output {
+    int status = -1;
+    std::string out, err;
+};
+// Runs a program to completion; called from worker threads only.
+Output run(const std::vector<std::string>& args) {
+    std::vector<char*> argv;
+    for (const auto& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
+    argv.push_back(nullptr);
+    char* out = nullptr;
+    char* err = nullptr;
+    int wait = 0;
+    GError* error = nullptr;
+    if (!g_spawn_sync(nullptr, argv.data(), nullptr, G_SPAWN_SEARCH_PATH, nullptr, nullptr, &out, &err, &wait, &error)) {
+        std::string message = error->message;
+        g_error_free(error);
+        throw std::runtime_error(message);
+    }
+    Output result{WIFEXITED(wait) ? WEXITSTATUS(wait) : -1, out ? out : "", err ? err : ""};
+    g_free(out);
+    g_free(err);
+    return result;
+}
+std::string last_line(std::string text) {
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.pop_back();
+    const auto start = text.rfind('\n');
+    return start == std::string::npos ? text : text.substr(start + 1);
+}
+
+// After an update the running service and SteamVR's copy of the driver still map the replaced files.
+bool restart_pending(const fs::path& root) {
+    std::error_code error;
+    const auto prefix = root.string() + "/";
+    for (const auto& entry : fs::directory_iterator("/proc", error)) {
+        const auto pid = entry.path().filename().string();
+        if (pid.find_first_not_of("0123456789") != std::string::npos) continue;
+        std::string name;
+        std::getline(std::ifstream(entry.path() / "comm"), name);
+        if (name != "nice-touch-serv" && name != "vrserver") continue;
+        std::ifstream maps(entry.path() / "maps");
+        for (std::string line; std::getline(maps, line);) {
+            constexpr std::string_view deleted = " (deleted)";
+            if (line.find(prefix) != std::string::npos && line.size() > deleted.size()
+                && line.compare(line.size() - deleted.size(), deleted.size(), deleted) == 0) return true;
+        }
+    }
+    return false;
+}
+
+Json check_release(const fs::path& root, const std::string& installed) {
+    Json result{{"restart", restart_pending(root)}};
+    const auto reply = run({"curl", "--fail", "--silent", "--show-error", "--location", "--max-time", "20",
+                            "--header", "Accept: application/vnd.github+json", "--user-agent", "nice-touch-updater",
+                            std::string("https://api.github.com/repos/") + release_repo + "/releases/latest"});
+    if (reply.status != 0) {
+        result["error"] = "update check failed: " + last_line(reply.err);
+        return result;
+    }
+    const auto release = Json::parse(reply.out);
+    const auto tag = release.value("tag_name", "");
+    const auto assets = release.value("assets", Json::array());
+    const bool packaged = std::any_of(assets.begin(), assets.end(), [](const Json& asset) {
+        return asset.value("name", "") == release_asset && asset.value("state", "uploaded") == "uploaded";
+    });
+    if (!release.value("draft", false) && !release.value("prerelease", false) && packaged && safe_tag(tag)
+        && newer_version(tag, installed)) result["latest"] = tag;
+    return result;
+}
+
+Json install_release(const fs::path& root, const std::string& tag) {
+    // The installer replaces the folder it lives in, so run a copy held in memory.
+    const auto script = contents(root / "install.sh");
+    const auto reply = run({"bash", "-c", script, "nice-touch-install", tag});
+    if (reply.status != 0) throw std::runtime_error(last_line(reply.err + reply.out));
+    return Json::object();
 }
 
 struct Row {
@@ -283,7 +367,7 @@ public:
             action = quest ? "quest" : "frame";
             if (quest && status.value("watching_quest", "") == "listening") advice = "Press a Touch Plus button to switch.";
             if (quest && status.value("watching_quest", "") == "paused") advice = "Keep the Frames still, then press a Touch Plus button.";
-            if (!quest && truth(status, "watching_frame")) advice = "Press a Frame controller button to switch.";
+            if (!quest && truth(status, "watching_frame")) advice = "Press the Menu button on a Frame controller to switch.";
         } else {
             advice = quest ? "Off while Steam Frame only is selected." : "Off while Touch Plus only is selected.";
         }
@@ -322,7 +406,7 @@ public:
                 row.update(item, starting ? "Starting…" : "Press a button to connect", "nt-wait-c", false, true);
             } else if (!quest && truth(item, "advertising")) {
                 row.update(item, "Waking up", palette, true, true);
-            } else row.update(item, "Asleep", "nt-off-c");
+            } else row.update(item, quest ? "Asleep" : "Asleep · press Menu to wake", "nt-off-c");
         }
     }
 };
@@ -342,6 +426,151 @@ class Window {
     guint timer = 0;
     Card frame{false, [this](Json data) { command(std::move(data)); }};
     Card quest{true, [this](Json data) { command(std::move(data)); }};
+
+    enum class Update { none, available, installing, failed, restart, restarting };
+    Update update = Update::none;
+    fs::path install_root;
+    std::string installed_version, latest_version;
+    bool checking = false;
+    guint check_timer = 0, recheck_timer = 0;
+    GtkWidget* update_panel = box(16);
+    GtkWidget* update_title = label("", "nt-update-title", false, 1);
+    GtkWidget* update_text = label("", "nt-update-text", false, 1);
+    GtkWidget* update_spinner = gtk_spinner_new();
+    GtkWidget* update_button = gtk_button_new();
+
+    // Runs work on a worker thread and hands its result (or {"error": …}) to done on the main thread.
+    void background(std::function<Json()> work, std::function<void(const Json&)> done) {
+        struct Job { std::function<Json()> work; std::function<void(const Json&)> done; Json result; };
+        auto* task = g_task_new(window, nullptr, +[](GObject* source, GAsyncResult* result, gpointer) {
+            auto& self = *static_cast<Window*>(g_object_get_data(source, "nice-touch-window"));
+            auto& job = *static_cast<Job*>(g_task_get_task_data(G_TASK(result)));
+            if (!self.closed) job.done(job.result);
+        }, nullptr);
+        g_task_set_task_data(task, new Job{std::move(work), std::move(done), {}},
+                             +[](gpointer data) { delete static_cast<Job*>(data); });
+        g_task_run_in_thread(task, +[](GTask* task, gpointer, gpointer data, GCancellable*) {
+            auto& job = *static_cast<Job*>(data);
+            try {
+                job.result = job.work();
+            } catch (const std::exception& error) {
+                job.result = {{"error", error.what()}};
+            }
+            g_task_return_boolean(task, TRUE);
+        });
+        g_object_unref(task);
+    }
+    // Only a release install in its standard place can update itself; checkouts and dev builds never check.
+    void find_installed_version() {
+        try {
+            const auto root = checkout();
+            if (root != home() / ".local/share/nice-touch" || !fs::exists(root / ".nice-touch-release")
+                || !fs::exists(root / "install.sh")) return;
+            auto version = contents(root / "VERSION");
+            while (!version.empty() && std::isspace(static_cast<unsigned char>(version.back()))) version.pop_back();
+            if (!version_parts(version)) return;
+            install_root = root;
+            installed_version = version;
+        } catch (const std::exception&) {}
+    }
+    void check_for_update() {
+        if (install_root.empty() || checking || update == Update::installing || update == Update::restarting) return;
+        checking = true;
+        background([root = install_root, installed = installed_version] { return check_release(root, installed); },
+                   [this](const Json& result) {
+            checking = false;
+            if (result.contains("error")) std::cerr << "Nice Touch: " << result["error"].get<std::string>() << '\n';
+            if (update == Update::installing || update == Update::restarting) return;
+            if (truth(result, "restart")) update = Update::restart;
+            else if (result.contains("latest")) {
+                latest_version = result["latest"];
+                if (update != Update::failed) update = Update::available;
+            } else if (!result.contains("error") && update != Update::failed) update = Update::none;
+            show_update();
+        });
+    }
+    void install_update() {
+        update = Update::installing;
+        show_update();
+        background([root = install_root, tag = latest_version] { return install_release(root, tag); },
+                   [this](const Json& result) {
+            if (result.contains("error")) {
+                std::cerr << "Nice Touch: update failed: " << result["error"].get<std::string>() << '\n';
+                update = Update::failed;
+            } else {
+                installed_version = latest_version;
+                update = Update::restart;
+            }
+            show_update();
+        });
+    }
+    void restart_steamvr() {
+        update = Update::restarting;
+        show_update();
+        background([] {
+            const std::vector<std::string> restart{"systemctl", "--user", "restart", "steamvr.service"};
+            const auto reply = run(restart);
+            if (reply.status != 0) throw std::runtime_error(last_line(reply.err));
+            return Json::object();
+        }, [this](const Json& result) {
+            if (result.contains("error")) {
+                std::cerr << "Nice Touch: SteamVR restart failed: " << result["error"].get<std::string>() << '\n';
+                update = Update::restart;
+            } else update = Update::none;
+            show_update();
+            // Confirm the new service and driver took over.
+            if (!recheck_timer) recheck_timer = g_timeout_add_seconds(20, +[](gpointer data) -> gboolean {
+                auto& self = *static_cast<Window*>(data);
+                self.recheck_timer = 0;
+                self.check_for_update();
+                return G_SOURCE_REMOVE;
+            }, this);
+        });
+    }
+    void show_update() {
+        std::string heading, text, action;
+        switch (update) {
+        case Update::none: break;
+        case Update::available:
+            heading = "Nice Touch " + latest_version + " is available";
+            text = "You have " + installed_version + ".";
+            action = "Update";
+            break;
+        case Update::installing:
+            heading = "Updating to " + latest_version + "…";
+            text = "Downloading and installing.";
+            break;
+        case Update::failed:
+            heading = "The update didn’t install.";
+            text = "Check the internet connection.";
+            action = "Try again";
+            break;
+        case Update::restart:
+            heading = "Update installed";
+            text = "Restart to finish.";
+            action = "Restart SteamVR";
+            break;
+        case Update::restarting:
+            heading = "Restarting SteamVR…";
+            text = "Controllers reconnect when it’s back.";
+            break;
+        }
+        gtk_widget_set_visible(update_panel, update != Update::none);
+        if (update == Update::none) return;
+        const bool failed = update == Update::failed;
+        toggle(update_title, "nt-problem-title", failed);
+        toggle(update_title, "nt-update-title", !failed);
+        toggle(update_text, "nt-problem-text", failed);
+        toggle(update_text, "nt-update-text", !failed);
+        set_text(update_title, heading);
+        set_text(update_text, text);
+        const bool busy = action.empty();
+        gtk_widget_set_visible(update_spinner, busy);
+        gtk_spinner_set_spinning(GTK_SPINNER(update_spinner), busy);
+        gtk_widget_set_visible(update_button, !busy);
+        if (!busy && g_strcmp0(gtk_button_get_label(GTK_BUTTON(update_button)), action.c_str()))
+            gtk_button_set_label(GTK_BUTTON(update_button), action.c_str());
+    }
 
     void command(Json data) {
         commands.push_back(std::move(data));
@@ -437,6 +666,8 @@ public:
             auto& self = *static_cast<Window*>(data);
             self.closed = true;
             if (self.timer) g_source_remove(std::exchange(self.timer, 0));
+            if (self.check_timer) g_source_remove(std::exchange(self.check_timer, 0));
+            if (self.recheck_timer) g_source_remove(std::exchange(self.recheck_timer, 0));
             return FALSE;
         }), this);
         gtk_window_set_title(GTK_WINDOW(window), "Nice Touch");
@@ -463,8 +694,32 @@ public:
         add(status, status_icon);
         gtk_widget_set_valign(title, GTK_ALIGN_CENTER);
         add(status, title);
+        // Room for the update button, so the layout doesn't shift when an update appears.
+        gtk_widget_set_size_request(status, -1, 56);
+        gtk_widget_set_hexpand(update_panel, TRUE);
+        gtk_widget_set_halign(update_panel, GTK_ALIGN_END);
+        auto* update_words = box(0, GTK_ORIENTATION_VERTICAL);
+        gtk_widget_set_valign(update_words, GTK_ALIGN_CENTER);
+        for (auto* line : {update_title, update_text}) gtk_label_set_ellipsize(GTK_LABEL(line), PANGO_ELLIPSIZE_END);
+        add(update_words, update_title);
+        add(update_words, update_text);
+        add(update_panel, update_words);
+        gtk_widget_set_valign(update_spinner, GTK_ALIGN_CENTER);
+        gtk_widget_set_size_request(update_spinner, 26, 26);
+        gtk_widget_add_css_class(update_spinner, "nt-update-spinner");
+        add(update_panel, update_spinner);
+        gtk_widget_set_valign(update_button, GTK_ALIGN_CENTER);
+        gtk_widget_add_css_class(update_button, "nt-btn");
+        g_signal_connect(update_button, "clicked", G_CALLBACK(+[](GtkButton*, gpointer data) {
+            auto& self = *static_cast<Window*>(data);
+            if (self.update == Update::available || self.update == Update::failed) self.install_update();
+            else if (self.update == Update::restart) self.restart_steamvr();
+        }), this);
+        add(update_panel, update_button);
+        add(status, update_panel);
         add(body, status);
         add(body, problems);
+        show_update();
         auto* cards = box(20);
         gtk_box_set_homogeneous(GTK_BOX(cards), TRUE);
         add(cards, frame.widget);
@@ -503,13 +758,25 @@ public:
             return G_SOURCE_CONTINUE;
         }, this);
         update_async();
+        find_installed_version();
+        check_for_update();
+        check_timer = g_timeout_add_seconds(6 * 60 * 60, +[](gpointer data) -> gboolean {
+            static_cast<Window*>(data)->check_for_update();
+            return G_SOURCE_CONTINUE;
+        }, this);
         gtk_window_present(GTK_WINDOW(window));
     }
-    ~Window() { if (timer) g_source_remove(timer); }
+    ~Window() {
+        if (timer) g_source_remove(timer);
+        if (check_timer) g_source_remove(check_timer);
+        if (recheck_timer) g_source_remove(recheck_timer);
+    }
 };
 }
 
 int main(int argc, char** argv) {
+    // systemctl --user needs this to find the user manager when restarting SteamVR after an update.
+    if (!std::getenv("XDG_RUNTIME_DIR")) setenv("XDG_RUNTIME_DIR", ("/run/user/" + std::to_string(getuid())).c_str(), 0);
     g_set_prgname(app_id);
     g_set_application_name("Nice Touch");
     auto* app = gtk_application_new(app_id, G_APPLICATION_DEFAULT_FLAGS);

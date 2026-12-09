@@ -49,7 +49,7 @@ Device extracts are local under `quest-extract/`. Confirmed bonds contain keys a
 
 ## CI and release builds
 
-GitHub Actions builds and tests the Linux ARM64 app, SteamVR driver, and Roy firmware on every branch push and pull request. Push a tag, or publish a release in GitHub with a new tag, to build and test the tagged commit and attach `nice-touch-linux-arm64.tar.gz` to that tag's release. A pushed tag without a release gets one created for it.
+GitHub Actions builds and tests the Linux ARM64 app, SteamVR driver, and Roy firmware on every branch push and pull request. Push a tag, or publish a release in GitHub with a new tag, to build and test the tagged commit and attach `nice-touch-linux-arm64.tar.gz` to that tag's release. A pushed tag without a release gets one created for it. Tags are dotted version numbers such as `1.1.0`. The app offers a release only when its tag compares newer than the installed `VERSION`.
 
 Run this as your regular user on the Steam Frame to install or update from the latest GitHub Release.
 
@@ -57,7 +57,9 @@ Run this as your regular user on the Steam Frame to install or update from the l
 curl -fsSL https://raw.githubusercontent.com/Futuremappermydud/nice-touch/main/install.sh | bash
 ```
 
-The installer puts Nice Touch in `~/.local/share/nice-touch` and registers the driver, service, and Steam launcher for your user. Updates replace that managed directory. Keep pairing files in `~/.local/state/nice-touch`. If you previously installed from a source checkout at `~/nice-touch`, run `bash ~/nice-touch/steamvr/uninstall.sh` before switching to release builds. Restart SteamVR when the installer finishes.
+The installer puts Nice Touch in `~/.local/share/nice-touch` and registers the driver, service, and Steam launcher for your user. Updates replace that managed directory.
+
+After that, the Nice Touch app keeps itself up to date. Each time it opens, and every six hours while it stays open, it asks GitHub for the latest release. When that release is newer than the `VERSION` file CI put in the installed archive, an **Update** button appears at the right of the status line. The button runs the bundled `install.sh` with that release's tag. A **Restart SteamVR** button then loads the new service and driver. The app treats an update as installed but not yet active while the running service or SteamVR still maps replaced files, so the restart prompt also comes back after the app is reopened. Source checkouts and builds without a release `VERSION` never check. Keep pairing files in `~/.local/state/nice-touch`. If you previously installed from a source checkout at `~/nice-touch`, run `bash ~/nice-touch/steamvr/uninstall.sh` before switching to release builds. Restart SteamVR when the installer finishes.
 
 The prebuilt app uses the Frame’s GTK 4, OpenSSL, and zlib libraries. The release includes the compiled Roy firmware and wake probe, so nothing needs Python.
 
