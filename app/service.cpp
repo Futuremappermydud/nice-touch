@@ -483,6 +483,9 @@ class Service {
         pair_cancel = false;
         load_bonds();
         modes.hold(now() + 15);
+        // The controllers just paired are in hand, and a freshly paired Touch Plus barely answers the wake
+        // probe, so switch to them now rather than wait for a wake-up.
+        if (!pairing.paired.empty() && modes.mode != "frame") modes.request("quest", now());
         next_status = 0;
     }
 public:
