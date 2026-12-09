@@ -183,7 +183,7 @@ static void dmm_session(uint32_t address) {
     }
 }
 
-__attribute__((section(".text.entry")))
+extern "C" __attribute__((section(".text.entry")))
 void listen(void) {
     __asm volatile("cpsid i" ::: "memory");
     DEMCR |= 1u << 24; /* Enable trace and DWT */

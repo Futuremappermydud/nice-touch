@@ -52,8 +52,11 @@ class RoyLink:
 
 def build_firmware(source: str, linker_script: str, output: Path, *flags: str) -> Path:
     """Compile a freestanding Cortex-M4 program from roy/ with clang and lld."""
+    cpp = source.endswith(".cpp")
+    language_flags = ["-fno-exceptions", "-fno-rtti", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables"] if cpp else []
     subprocess.run([
-        "clang", "--target=arm-none-eabi", "-mcpu=cortex-m4", "-mthumb", *flags, "-ffreestanding",
+        "clang++" if cpp else "clang", "--target=arm-none-eabi", "-mcpu=cortex-m4", "-mthumb",
+        *language_flags, *flags, "-ffreestanding",
         "-fno-builtin", "-Wall", "-Wextra", "-Werror", "-nostdlib", "-fuse-ld=lld",
         f"-Wl,-T,{ROY_DIR / linker_script}", str(ROY_DIR / source), "-o", str(output),
     ], check=True)

@@ -8,18 +8,24 @@ if [[ ! $duration =~ ^[1-9][0-9]?$ ]]; then
     exit 2
 fi
 
-output=$(mktemp)
-firmware=$(mktemp)
+scratch=$(mktemp -d)
+output="$scratch/capture.bin"
+firmware=../build/listen.elf
 cleanup() {
-    rm -f -- "$output" "$firmware"
+    rm -rf -- "$scratch"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-clang --target=arm-none-eabi -mcpu=cortex-m4 -mthumb -Oz -ffreestanding \
-    -fno-builtin -Wall -Wextra -Werror -nostdlib -fuse-ld=lld \
-    -Wl,-T,listen.ld listen.c -o "$firmware"
+if [[ -f listen.cpp ]]; then
+    firmware="$scratch/listen.elf"
+    clang++ --target=arm-none-eabi -mcpu=cortex-m4 -mthumb -Oz -ffreestanding \
+        -fno-exceptions -fno-rtti -fno-unwind-tables -fno-asynchronous-unwind-tables \
+        -fno-builtin -Wall -Wextra -Werror -nostdlib -fuse-ld=lld \
+        -Wl,-T,listen.ld listen.cpp -o "$firmware"
+fi
+[[ -f "$firmware" ]] || { echo "Missing listener firmware: $firmware" >&2; exit 1; }
 
 bash with-radio.sh openocd -c 'gdb_port disabled; tcl_port disabled; telnet_port disabled' \
     -f swd.cfg \

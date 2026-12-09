@@ -12,5 +12,9 @@ SECTIONS {
     .bss (NOLOAD) : { *(.bss*) *(COMMON) } :data
     . = 0x20010000;
     .mailbox (NOLOAD) : { *(.mailbox) } :data
+    ASSERT(. <= 0x20015000, "primary mailbox overlaps secondary mailbox")
+    . = 0x20015000;
+    .secondary_mailbox (NOLOAD) : { *(.secondary_mailbox) } :data
+    ASSERT(. <= 0x2001f000, "secondary mailbox overlaps stack")
     /DISCARD/ : { *(.ARM.exidx*) }
 }

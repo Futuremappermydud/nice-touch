@@ -80,6 +80,24 @@ The live test confirmed all four buttons, both analog axes at full travel, the t
 
 ## Implementation
 
-[`roy/host.c`](../roy/host.c) runs in Roy's RAM. It transmits beacons on a 2000 µs schedule from the DWT cycle counter, listens until 150 µs before the next beacon, and decrypts slot uplinks with Roy's CCM peripheral. It acknowledges only uplinks that pass the MIC. It keeps the latest value of each notification, a ring of raw IMU samples, and an orientation estimate, and it ends each beacon interval by writing a compact frame. Connection requests go to a packet ring that the host drains. [`roy/host.py`](../roy/host.py) loads the program over SWD, answers connection requests, and reads frames. [`pulsar/link.py`](../pulsar/link.py) holds the packet and CCM codec, and [`pulsar/touch_input.py`](../pulsar/touch_input.py) turns notifications into controller state.
+[`roy/host.cpp`](../roy/host.cpp) runs in Roy's RAM. It transmits beacons on a 2000 µs schedule from the DWT cycle counter, listens until 150 µs before the next beacon, and decrypts slot uplinks with Roy's CCM peripheral. It acknowledges only uplinks that pass the MIC. It keeps the latest value of each notification, a ring of raw IMU samples, and an orientation estimate, and it ends each beacon interval by writing a compact frame. Connection requests go to a packet ring that the host drains. [`app/radio.cpp`](../app/radio.cpp) loads the program over SWD, answers connection requests, and reads frames. The standalone radio diagnostic uses [`roy/host.py`](../roy/host.py). [`pulsar/link.py`](../pulsar/link.py) holds the packet and CCM codec, and [`pulsar/touch_input.py`](../pulsar/touch_input.py) turns notifications into controller state.
 
 The host runs alongside SteamVR. `roy.host --record FILE` also drains the raw IMU ring, which slows polling. See [the SteamVR driver](steamvr-driver.md) for the service that publishes frames to SteamVR.
+
+## Two Touch Plus controllers
+
+The radio diagnostic accepts a second confirmed bond on the same Pulsar network.
+Pair the second controller with a new bond path and reuse the first bond's host
+ID and network key. Each controller keeps its own device key.
+
+```bash
+bash roy/with-radio.sh ./build/nice-touch-pair SECOND_CONTROLLER_ID \
+    --bond second.bond.json --share-host first.bond.json --timeout 45
+bash roy/with-radio.sh python3 -m roy.host first.bond.json \
+    --second-bond second.bond.json --watch --duration 60
+```
+
+The host assigns slots 1 and 3 and keeps each controller's inputs, IMU history,
+orientation filter, and radio counters separate. The diagnostic reads both
+streams over SWD and labels their output. The [SteamVR service](steamvr-driver.md)
+also publishes both when the left bond is present.

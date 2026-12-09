@@ -28,39 +28,21 @@ libsyncboss's connect-time sequence (pulsar_input_cache.c, 0x5d3f8..0x5e24c):
 import argparse
 import struct
 import time
-from pathlib import Path
 
 from roy.controller_log import attach, openocd_port
+from roy.host import DOWNLINK_MAX, MAILBOX, send_register
 from roy.openocd import RoyLink
 
-MAILBOX = 0x20010000
-DL_MASK = MAILBOX + 0x4284
-DL_REMAINING = MAILBOX + 0x4288
-DL_LENGTH = MAILBOX + 0x428C
-DL_HEADER = MAILBOX + 0x4290
-DL_DATA = MAILBOX + 0x4294
 TL_IGNORE = MAILBOX + 0x42B4
 TL_COUNT = MAILBOX + 0x42D4
 TL_RING = MAILBOX + 0x42D8
 TL_ENTRIES = 32
 TL_ENTRY = 44
-CONNECTED_SLOT = 1
-REPEAT_BEACONS = 16
-SEQ_FILE = Path("/tmp/nice-touch-downlink-seq")
 
 
 def write_bytes(link: RoyLink, address: int, data: bytes) -> None:
     data = data + bytes(-len(data) % 4)
     link.write_words(address, *struct.unpack(f"<{len(data) // 4}I", data))
-
-
-def next_seq() -> int:
-    try:
-        seq = (int(SEQ_FILE.read_text()) + 1) & 0xF
-    except (OSError, ValueError):
-        seq = 0
-    SEQ_FILE.write_text(str(seq))
-    return seq
 
 
 def tl_frames(link: RoyLink, seen: int) -> tuple[int, list[tuple[int, bytes]]]:
@@ -85,16 +67,9 @@ def describe(frame: bytes) -> str:
 
 
 def send(link: RoyLink, register: int, data: bytes, read: bool) -> int:
-    if len(data) > 32:
-        raise SystemExit("at most 32 data bytes")
-    seq = next_seq()
-    link.write_words(DL_REMAINING, 0)
-    link.write_words(DL_MASK, 1 << CONNECTED_SLOT, 0, len(data))
-    write_bytes(link, DL_HEADER, bytes([register, seq | (0x10 if read else 0), 0, 0]))
-    if data:
-        write_bytes(link, DL_DATA, data)
-    link.write_words(DL_REMAINING, REPEAT_BEACONS)
-    return seq
+    if len(data) > DOWNLINK_MAX:
+        raise SystemExit(f"at most {DOWNLINK_MAX} data bytes")
+    return send_register(link, register, data, read=read)
 
 
 def watch(link: RoyLink, seconds: float, register: int | None, seen: int) -> list[bytes]:
@@ -170,7 +145,7 @@ def main() -> None:
                                (0x28, struct.pack("<IIi", args.period, args.ontime, args.d))):
             seq = send(link, register, data, read=False)
             print(f"write reg {register:#04x} seq {seq}: {data.hex(' ')}")
-            time.sleep(0.15)  # REPEAT_BEACONS * 2 ms, with margin
+            time.sleep(0.15)  # DOWNLINK_REPEAT beacons of 2 ms, with margin
         read_led_config(link, args.seconds, seen)
     else:
         data = struct.pack("<IIi", args.period, args.ontime, args.d)
