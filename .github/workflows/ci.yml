@@ -1,0 +1,109 @@
+name: CI and release builds
+
+on:
+  push:
+    branches: ['**']
+    tags: ['**']
+  pull_request:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test Linux ARM64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    if: github.event_name != 'push' || !github.event.deleted
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang lld pkg-config libgtk-4-dev nlohmann-json3-dev \
+            libssl-dev zlib1g-dev python3-cryptography
+
+      - name: Fetch OpenVR headers
+        run: |
+          mkdir -p "$RUNNER_TEMP/openvr"
+          # OpenVR SDK v2.15.6
+          curl --fail --silent --show-error --location --retry 3 \
+            https://raw.githubusercontent.com/ValveSoftware/openvr/0924064316de3effbcd1acf1e309182a2deb1c05/headers/openvr_driver.h \
+            -o "$RUNNER_TEMP/openvr/openvr_driver.h"
+
+      - name: Build and check
+        run: |
+          make -j"$(nproc)" OPENVR_INCLUDE="$RUNNER_TEMP/openvr" all check
+          /usr/bin/python3 -m compileall -q pulsar roy tracking quest
+          /usr/bin/python3 - <<'PY'
+          from pathlib import Path
+          from roy.wake_probe_bridge import build
+
+          build(Path("build"))
+          PY
+          bash -n install.sh
+          bash -n roy/capture.sh
+          bash -n steamvr/install.sh
+          bash -n steamvr/uninstall.sh
+
+      - name: Package the Frame build
+        run: |
+          tar -czf "$RUNNER_TEMP/nice-touch-linux-arm64.tar.gz" \
+            build/{nice-touch,nice-touch-service,nice-touch-ctl,nice-touch-vr,nice-touch-pair,nice-touch-bindings} \
+            build/{host.elf,host-spi.elf,listen.elf,stock_probe.elf} \
+            steamvr/{install.sh,uninstall.sh,nice-touch.service} \
+            steamvr/nice_touch/{bin/linuxarm64/driver_nice_touch.so,driver.vrdrivermanifest,resources} \
+            ui/{nice-touch.desktop.in,nice-touch.png} \
+            pulsar/{__init__.py,link.py,touch_input.py} \
+            roy/{__init__.py,host.py,openocd.py,spi.py,stock_probe.py,stock_timeslots.py,wake_probe_bridge.py} \
+            roy/{capture.sh,capture.py,with-radio.sh} \
+            roy/{stock_probe.c,stock_probe.ld,swd.cfg} requirements.txt
+
+      - name: Save the release archive
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nice-touch-linux-arm64
+          path: ${{ runner.temp }}/nice-touch-linux-arm64.tar.gz
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    name: Publish GitHub release asset
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: nice-touch-linux-arm64
+
+      - name: Publish or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          asset=nice-touch-linux-arm64.tar.gz
+          if [[ "$GITHUB_EVENT_NAME" == push ]] && ! gh release view -- "$RELEASE_TAG"; then
+            if gh release create --verify-tag --generate-notes -- "$RELEASE_TAG" "$asset"; then
+              exit 0
+            fi
+            # A release may have been published while the tag build was running.
+          fi
+          uploaded=$(gh release view --json assets \
+            --jq '.assets[] | select(.name == "nice-touch-linux-arm64.tar.gz") | .name' -- "$RELEASE_TAG")
+          if [[ -z "$uploaded" ]]; then
+            gh release upload -- "$RELEASE_TAG" "$asset"
+          fi

@@ -9,7 +9,7 @@ Pairs Quest 3 Touch Plus controllers using the Steam Frame’s built-in Roy radi
 | Roy discovery | Captured 268 CRC-valid advertisements from the right Touch Plus controller |
 | Roy secure bond | The right controller acknowledged the bond write. A confirmed bond is saved on the Frame |
 | Normal Pulsar input on Frame | Working on the right controller. Roy beacons as the bonded host, accepts the connection, and decrypts the controller's buttons, touches, trigger, grip, thumbstick, battery, and IMU stream |
-| SteamVR driver | The right controller appears in SteamVR as an Oculus Touch controller with the Touch Plus model. Buttons, touches, trigger, grip, thumbstick, and IMU orientation work, and SteamVR's Touch bindings apply. Position uses an elbow model until constellation tracking exists |
+| SteamVR driver | The right controller appears as an Oculus Touch controller with Touch Plus inputs and model. The Frame's built-in constellation tracker supplies position and orientation, with an elbow model as a fallback |
 | Quest calibration | Pulled both controllers’ factory and runtime records, decoded the JSON, and pulled the headset’s factory and online calibration |
 | Quest tracking and prediction | Identified the live hybrid tracking pipeline and recovered controller and headset extrapolation code from the installed binaries |
 
@@ -18,6 +18,7 @@ Pairs Quest 3 Touch Plus controllers using the Steam Frame’s built-in Roy radi
 - [Pairing and radio operation](docs/pairing.md) covers the Quest pairing trace, Pulsar register exchange, Frame setup, live test, and recovery.
 - [Calibration and tracking](docs/quest-tracking.md) lists the device paths, records the recovered formats, and shows how to pull the files again.
 - [Pose prediction](docs/quest-prediction.md) records the algorithms, constants, disassembly offsets, and what the live diagnostics establish.
+- [Switching between Frame and Quest controllers](docs/controller-switching.md) covers automatic switching by waking the unused pair, and the Nice Touch app in Steam's app launcher.
 - [SteamVR driver](docs/steamvr-driver.md) covers installation, the Roy/service/driver split, IMU scales and axes, and what is not done.
 - [Pulsar host and controller input](docs/pulsar-host.md) covers the beacon, connection, encryption, and notification formats, and how to read controller input on the Frame.
 - [LED phase lock](docs/led-phase-lock.md) covers timing the Touch Plus IR LEDs to the Frame's controller-camera exposure.
@@ -29,11 +30,35 @@ Pairs Quest 3 Touch Plus controllers using the Steam Frame’s built-in Roy radi
 
 | Folder | Contents |
 | --- | --- |
-| [`pulsar/`](pulsar/) | Touch Plus protocol codecs: link and connection layers, DMM registers, secure pairing, and input notifications. No hardware access |
-| [`roy/`](roy/) | Programs that run in Roy's RAM (`host.c`, `listen.c`) and the Python that loads and drives them over SWD |
-| [`service/`](service/) | `nice-touch.service`: hosts the controller on Roy, locks the LED phase, and publishes state to the driver |
+| [`pulsar/`](pulsar/) | Python protocol codecs used by radio probes |
+| [`roy/`](roy/) | C++ firmware for Roy and standalone SWD probes |
+| [`app/`](app/) | C++ controller service, radio transport, pairing, and command-line tools |
+| [`ui/`](ui/) | The Nice Touch app: the controller manager in Steam's app launcher on the Frame |
 | [`steamvr/`](steamvr/) | The SteamVR driver, its resources, and the install scripts |
 | [`tracking/`](tracking/) | Constellation-tracking experiments on the Frame |
 | [`quest/`](quest/) | Tools for files pulled from the Quest |
 
-Run the Python from the repository root as modules, for example `python3 -m roy.host`. The software entry points are [`roy/capture.sh`](roy/capture.sh) for radio discovery, [`roy/pair.py`](roy/pair.py) for the secure exchange, [`roy/host.py`](roy/host.py) for the connected input link, [`steamvr/install.sh`](steamvr/install.sh) for the SteamVR driver and service, and [`quest/decode_controller_calibration.py`](quest/decode_controller_calibration.py) for calibration decoding. Device extracts are local under `quest-extract/`. Confirmed bonds contain keys and live on the Frame.
+Build the native binaries and Roy firmware with `make app`. The build requires a C++17 compiler, Clang and LLD with ARM support, GTK 4 development files (`pkg-config gtk4`), nlohmann JSON headers, OpenSSL and zlib. On the Frame, `bash steamvr/install.sh` also builds and registers the OpenVR driver and installs the systemd and Steam launcher entries.
+
+- `./build/nice-touch` opens the controller manager.
+- `./build/nice-touch-ctl` shows status and changes switching mode.
+- `./build/nice-touch-pair` pairs a controller and writes a confirmed bond.
+- `bash roy/capture.sh` runs the radio discovery probe. Run Python probes from the checkout root, for example `python3 -m roy.host` for a standalone link diagnostic. The standalone Python test probes use `cryptography` from `requirements.txt`. The installed app and service run without Python.
+
+Device extracts are local under `quest-extract/`. Confirmed bonds contain keys and live on the Frame.
+
+## CI and release builds
+
+GitHub Actions builds and tests the Linux ARM64 app, SteamVR driver, and Roy firmware on every branch push and pull request. Push a tag to publish a GitHub Release with `nice-touch-linux-arm64.tar.gz`, or publish a release in GitHub to attach the archive to that release. Both paths build and test the tagged commit before uploading.
+
+Run this as your regular user on the Steam Frame to install or update from the latest GitHub Release.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Futuremappermydud/nice-touch/main/install.sh | bash
+```
+
+The installer puts Nice Touch in `~/.local/share/nice-touch` and registers the driver, service, and Steam launcher for your user. Updates replace that managed directory. Keep pairing files in `~/.local/state/nice-touch`. If you previously installed from a source checkout at `~/nice-touch`, run `bash ~/nice-touch/steamvr/uninstall.sh` before switching to release builds. Restart SteamVR when the installer finishes.
+
+The prebuilt app uses the Frame’s GTK 4, OpenSSL, and zlib libraries. Automatic controller switching also needs Python with `cryptography`. The release includes the compiled Roy wake probe.
+
+To unregister a release install, run `bash ~/.local/share/nice-touch/steamvr/uninstall.sh` and restart SteamVR.
