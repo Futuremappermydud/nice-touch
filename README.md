@@ -29,7 +29,7 @@ You pair each Touch Plus once.
 3. On the left controller, hold **Menu** and **Y** until the light blinks. On the right controller, hold **Meta** and **B**.
 4. Keep the controller close until the app shows **Paired**. You can pair the other hand in the same session.
 
-Your Steam Frame controllers disconnect while pairing runs and come back when it ends. A newly paired Touch Plus can take up to about 30 seconds to connect after its first button press.
+Your Steam Frame controllers disconnect while pairing runs and come back when it ends. A newly paired Touch Plus reboots before making its first connection.
 
 ## Switching controllers
 

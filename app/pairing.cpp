@@ -125,5 +125,13 @@ void Pairing::bond(uint64_t controller, const fs::path& path, const std::optiona
     exchange(0x1d, iv, false);
     record["confirmed"] = true;
     write_json(path, record);
+
+    // Quest requests a reboot into the controller's main firmware before closing DMM.
+    try {
+        exchange(0x15, {}, false);
+    } catch (const std::exception& error) {
+        // The bond is already valid. The controller can still reboot when pairing mode times out.
+        log("controller reboot after pairing was not confirmed: " + std::string(error.what()));
+    }
 }
 }
