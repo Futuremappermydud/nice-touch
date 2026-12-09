@@ -2,6 +2,8 @@
 
 #include <openssl/evp.h>
 
+#include <algorithm>
+
 namespace nt {
 namespace {
 // Keep in sync with roy/listen.cpp and roy/listen.ld.
@@ -102,8 +104,10 @@ void Pairing::bond(uint64_t controller, const fs::path& path, const std::optiona
     while (!host) host = read<uint32_t>(random_bytes(4));
     const auto network = share ? share->network : random_bytes(16);
     auto iv = random_bytes(8);
-    Bytes nonce(5);
-    nonce.insert(nonce.end(), iv.begin(), iv.end());
+    // Five zero bytes then the IV. Sized up front: GCC 13 reports a false
+    // -Warray-bounds on insert() growing a 5-byte vector.
+    Bytes nonce(5 + iv.size());
+    std::copy(iv.begin(), iv.end(), nonce.begin() + 5);
     Bytes info;
     append(info, host);
     info.insert(info.end(), network.begin(), network.end());
