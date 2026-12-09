@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Nice Touch
+GenericName=Controller manager
+Comment=Choose between the Steam Frame controllers and the Quest Touch Plus, and see both pairs
+# Run the native launcher directly for Steam Frame app discovery.
+Exec="@REPO@/build/nice-touch"
+Icon=@REPO@/ui/nice-touch.png
+Terminal=false
+Categories=Settings;HardwareSettings;
+StartupWMClass=dev.nicetouch.Controllers
+TryExec=@REPO@/build/nice-touch
+Keywords=controllers;touch;quest;frame;roy;nice touch;
