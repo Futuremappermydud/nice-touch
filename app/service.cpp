@@ -352,6 +352,12 @@ class Service {
         int64_t cycles = -1;
         bool reload = false;
         double last = now(), cycles_at = last;
+        // The MX Ink knocks every ~2 s whenever it's awake, moving or not, and goes silent when it
+        // sleeps, so TouchWake's pick-up pattern (gaps of 0.8-1.6 s) never fits it. Its wake is a run
+        // of knocks after at least 4 s of listening without one; wake.clock only advances while the
+        // probe listens, so paused time isn't mistaken for silence.
+        double pen_last = wake.clock;
+        int pen_run = 0;
         while (!stopping) {
             sleep(.1);
             const double time = now();
@@ -374,16 +380,26 @@ class Service {
                 const uint64_t id = response.controller.value_or(0);
                 const bool pen = stylus && id == stylus->id;
                 const std::string side = id == bond->id || pen ? args.hand : secondary && id == secondary->id ? "left" : "";
-                const bool woke = !side.empty() && wake.heard(id, quick);
+                bool woke = false;
+                if (pen) {
+                    const double gap = wake.clock - pen_last;
+                    if (gap >= 4) pen_run = 1;
+                    else if (pen_run && gap >= 1.5) ++pen_run;  // ignore the 0.1 s repeat in each knock
+                    pen_last = wake.clock;
+                    woke = pen_run >= 2;
+                } else {
+                    woke = !side.empty() && wake.heard(id, quick);
+                }
                 // The stylus wakes into the right-hand slot; the right Touch Plus takes it back.
                 if (woke && side == args.hand) stylus_primary = pen;
                 heard_log << std::fixed << std::setprecision(2) << time << " clock " << wake.clock << ' '
-                          << (side.empty() ? hex(id, 16) : side) << " period " << period.value_or(0)
-                          << " quick " << quick << " armed " << (!side.empty() && wake.armed(id))
+                          << (pen ? "stylus" : side.empty() ? hex(id, 16) : side) << " period " << period.value_or(0)
+                          << " quick " << quick << " armed " << (pen ? pen_run > 0 : !side.empty() && wake.armed(id))
                           << (woke ? " WAKE" : "") << std::endl;
                 if (woke) {
                     log((pen ? std::string("MX Ink stylus") : side + " Touch Plus") + " picked up ("
-                        + wake.describe(id) + "): switching to the Quest controllers");
+                        + (pen ? std::string("knocking after a silence") : wake.describe(id))
+                        + "): switching to the Quest controllers");
                     modes.touch_woke(side, time);
                 }
             }
