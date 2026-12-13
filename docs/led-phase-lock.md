@@ -6,7 +6,7 @@ Goal: fire the Touch Plus IR LEDs (19 µs pulses, period 33,333 µs) inside XRSe
 
 | Piece | Where | Result |
 | --- | --- | --- |
-| Exposure times | `steamvr/src/exposure_tap.cpp` wraps driver_cv's `onAddFutureControllerCameraExposureTimings` vtable slot (driver_cv.so+`0x4b3de8` → `0xd5808`, checked before patching) and writes `/dev/shm/nice-touch-exposure` | `(start, end)` in `CLOCK_MONOTONIC_RAW`, 37.2 µs long, exactly 1/30 s apart, delivered about 8 ms after the exposure. Stops while the headset is off (cameras paused) |
+| Exposure times | `steamvr/src/exposure_tap.cpp` X and writes `/dev/shm/nice-touch-exposure` | `(start, end)` in `CLOCK_MONOTONIC_RAW`, 37.2 µs long, exactly 1/30 s apart, delivered about 8 ms after the exposure. Stops while the headset is off (cameras paused) |
 | Host ↔ Roy clock | The Nice Touch driver sends vrserver's `nrf_time_sync` handle (gpiochip9 line 11 = Roy **P0.26**) over a Unix socket in the user's runtime directory. `app/phase.cpp` raises it between two raw-clock reads; `roy/host.cpp` `time_sync_poll` captures the edge with GPIOTE → PPI → TIMER1 and relates it to the DWT beacon schedule | Fit residual around 1 µs on the Frame |
 | Phase control | `app/phase.cpp` `PhaseLock` sets the beacon `timestamp_adjust` target so that the LED pulse centre (d = −9 µs mod 33,333 in controller time; d is the centre, and the start is d − ontime/2, Elk `0x156f6`) lands on the exposure centre, plus a trim from `/dev/shm/nice-touch-right-phase` | Updates at 10 Hz |
 | Slew | `roy/host.cpp` `ADJUST_SLEW_PER_BEACON` (10 µs per beacon) | See below |

@@ -9,22 +9,26 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <ctime>
 #include <cstdlib>
 #include <string>
+#include <vector>
 
 #include "xr_feed.h"
 
 namespace nice_touch {
 namespace {
 
-// driver_cv.so (SteamVR build of 2026-12-04): the vtable slot holding
-// CCVTrackedHMDDriverShared::onAddFutureControllerCameraExposureTimings (0xd5808), which
-// takes (this, double start, double end) and broadcasts them to the controllers' LED control.
+// CCVTrackedHMDDriverShared::onAddFutureControllerCameraExposureTimings in driver_cv.so takes
+// (this, double start, double end) and broadcasts them to the controllers' LED control. The driver
+// wraps its vtable slot. FindSlot locates it in any build; these are its offsets in the SteamVR build of
+// 2026-11-25, used only if the search fails.
 constexpr uintptr_t kSlotOffset = 0x4b3de8;
 constexpr uintptr_t kHandlerOffset = 0xd5808;
+constexpr char kHandlerName[] = "onAddFutureControllerCameraExposureTimings";
 
 using Handler = bool (*)(void *, double, double);
 
@@ -93,27 +97,111 @@ bool Hook(void *self, double start, double end) {
     return next ? next(self, start, end) : true;
 }
 
-int FindBase(dl_phdr_info *info, size_t, void *out) {
+struct Segment {
+    uintptr_t start, size;
+    uint32_t flags;
+};
+struct Image {
+    uintptr_t base = 0;
+    std::vector<Segment> segments;
+};
+
+int FindImage(dl_phdr_info *info, size_t, void *out) {
     const char *name = info->dlpi_name;
-    if (name && std::strstr(name, "/driver_cv.so")) {
-        *static_cast<uintptr_t *>(out) = info->dlpi_addr;
-        return 1;
+    if (!name || !std::strstr(name, "/driver_cv.so")) return 0;
+    auto &image = *static_cast<Image *>(out);
+    image.base = info->dlpi_addr;
+    for (int i = 0; i < info->dlpi_phnum; ++i) {
+        const auto &header = info->dlpi_phdr[i];
+        if (header.p_type == PT_LOAD) image.segments.push_back({image.base + header.p_vaddr, header.p_memsz, header.p_flags});
     }
-    return 0;
+    return 1;
+}
+
+// The handler's vtable slot, found without build-specific offsets (issue #4: a SteamVR update moves them,
+// and without exposure times the Touch Plus LEDs never line up with the cameras). The handler loads its
+// own name for logging within its first instructions (adrp + add), so its slot is the one pointer in a
+// writable segment that points at most 64 bytes before code computing that string's address.
+void **FindSlot(const Image &image) {
+    std::vector<uintptr_t> names, references;
+    for (const auto &segment : image.segments) {
+        if (segment.flags & PF_W) continue;
+        const char *begin = reinterpret_cast<const char *>(segment.start), *end = begin + segment.size;
+        for (const char *at = begin; (at = static_cast<const char *>(memmem(at, end - at, kHandlerName, sizeof(kHandlerName))));
+             ++at)
+            if (at == begin || at[-1] == 0) names.push_back(reinterpret_cast<uintptr_t>(at));
+    }
+    if (names.empty()) return nullptr;
+    for (const auto &segment : image.segments) {
+        if (!(segment.flags & PF_X)) continue;
+        const auto *code = reinterpret_cast<const uint32_t *>(segment.start);
+        const size_t count = segment.size / 4;
+        for (size_t i = 0; i < count; ++i) {
+            const uint32_t adrp = code[i];
+            if ((adrp & 0x9f000000) != 0x90000000) continue;
+            const uint32_t reg = adrp & 31;
+            int64_t pages = ((adrp >> 29) & 3) | (((adrp >> 5) & 0x7ffff) << 2);
+            if (pages & (1 << 20)) pages -= 1 << 21;
+            const uintptr_t page = (reinterpret_cast<uintptr_t>(code + i) & ~uintptr_t(0xfff)) + (pages << 12);
+            for (size_t j = 1; j <= 8 && i + j < count; ++j) {
+                const uint32_t add = code[i + j];
+                if ((add & 0xff800000) != 0x91000000 || ((add >> 5) & 31) != reg) continue;
+                const uintptr_t target = page + (((add >> 10) & 0xfff) << ((add >> 22) & 1 ? 12 : 0));
+                if (std::find(names.begin(), names.end(), target) != names.end())
+                    references.push_back(reinterpret_cast<uintptr_t>(code + i));
+                break;
+            }
+        }
+    }
+    const auto executable = [&](uintptr_t address) {
+        for (const auto &segment : image.segments)
+            if ((segment.flags & PF_X) && address >= segment.start && address < segment.start + segment.size) return true;
+        return false;
+    };
+    void **found = nullptr;
+    int matches = 0;
+    for (const auto &segment : image.segments) {
+        if (!(segment.flags & PF_W)) continue;
+        auto **entries = reinterpret_cast<void **>(segment.start);
+        for (size_t i = 0; i < segment.size / sizeof(void *); ++i) {
+            const auto value = reinterpret_cast<uintptr_t>(entries[i]);
+            if (value % 4 || !executable(value)) continue;
+            for (uintptr_t reference : references) {
+                if (value <= reference && reference - value <= 64) {
+                    found = entries + i;
+                    ++matches;
+                    break;
+                }
+            }
+        }
+    }
+    return matches == 1 ? found : nullptr;
 }
 
 }  // namespace
 
 bool ExposureTapInstall() {
     if (slot) return true;
-    uintptr_t base = 0;
-    dl_iterate_phdr(FindBase, &base);
+    Image image;
+    dl_iterate_phdr(FindImage, &image);
+    const uintptr_t base = image.base;
     if (!base) return false;
-    void **target = reinterpret_cast<void **>(base + kSlotOffset);
-    if (reinterpret_cast<uintptr_t>(*target) != base + kHandlerOffset) {
-        XrLog("nice_touch: exposure tap: driver_cv slot holds %p, not the expected handler; not hooking\n", *target);
-        slot = reinterpret_cast<void **>(1);  // do not try again
-        return false;
+    void **target = FindSlot(image);
+    const char *how = "found by search";
+    if (!target) {
+        how = "known offsets";
+        auto **known = reinterpret_cast<void **>(base + kSlotOffset);
+        bool inside = false;
+        for (const auto &segment : image.segments)
+            inside |= (segment.flags & PF_W) && base + kSlotOffset + sizeof(void *) <= segment.start + segment.size &&
+                      base + kSlotOffset >= segment.start;
+        if (!inside || reinterpret_cast<uintptr_t>(*known) != base + kHandlerOffset) {
+            XrLog("nice_touch: exposure tap: couldn't find driver_cv's exposure handler in this SteamVR build; "
+                  "Touch Plus camera tracking is off\n");
+            slot = reinterpret_cast<void **>(1);  // do not try again
+            return false;
+        }
+        target = known;
     }
     int fd = open("/dev/shm/nice-touch-exposure", O_RDWR | O_CREAT, 0644);
     if (fd >= 0) {
@@ -139,7 +227,9 @@ bool ExposureTapInstall() {
     __atomic_store_n(target, reinterpret_cast<void *>(&Hook), __ATOMIC_RELEASE);
     slot = target;
     OpenTimeSyncSocket();
-    XrLog("nice_touch: exposure tap installed at driver_cv+0x%lx\n", (unsigned long)kSlotOffset);
+    XrLog("nice_touch: exposure tap installed at driver_cv+0x%lx (handler driver_cv+0x%lx, %s)\n",
+          (unsigned long)(reinterpret_cast<uintptr_t>(target) - base),
+          (unsigned long)(reinterpret_cast<uintptr_t>(original.load()) - base), how);
     return true;
 }
 
