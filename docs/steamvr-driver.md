@@ -62,6 +62,10 @@ In elbow-model mode, the IMU heading has no absolute reference. The driver align
 
 The Touch Plus render models use a different origin and axes from the factory tracking calibration. The driver supplies SteamVR with the fixed transform from the model to the IMU for both tracking modes. The right-hand transform was estimated by aligning the eight calibrated LED positions and normals to SteamVR's stock Touch Plus body mesh and accounting for the calibrated IMU position. The left-hand transform mirrors it across X.
 
+### Laser pointer
+
+SteamVR's dashboard laser starts at the render model's `tip` component. Valve's stock Touch Plus model puts it 1.67 cm toward the inside of the hand, which looks off-centre ([issue #5](https://github.com/Futuremappermydud/nice-touch/issues/5)). When SteamVR loads the driver, it writes its own copy of the model to `resources/rendermodels/nice_touch_plus_{left,right}`. The copy links the stock mesh files and moves the tip to `laserInward` metres from the controller's centre line. The default, 0.007, is where the model's `openxr_aim` pose (Meta's own pointer) starts. The centre line itself (0) looked too far out, and the stock value is 0.0167. The optional `laserTilt` setting tilts the laser down by that many degrees (stock 37.4). Changes take effect after a SteamVR restart. If the stock model can't be read, the driver uses it unchanged.
+
 ## Shared state
 
 [`steamvr/src/shared_state.h`](../steamvr/src/shared_state.h) defines the block: controller state, then a 32-entry ring of every IMU sample (time, accel, gyro, controller µs) with a count of samples written. The driver hands XRService each new sample in order, at most two per 2 ms tick, because XRService's data queue is only four blocks deep. The service rewrites it whole on every publish with a CRC-32, and the driver discards blocks that fail the check. Timestamps are `CLOCK_MONOTONIC`. `sample_time` maps the controller's IMU clock to the host clock using the least-delayed sample over the past five seconds. The driver passes the difference as `poseTimeOffset` with the angular velocity, so SteamVR extrapolates the rotation to display time.

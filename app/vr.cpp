@@ -65,13 +65,14 @@ void motion(SteamVr& vr, double period) {
         std::array<Pose, 64> values{};
         poses(system, 1, 0, values.data(), values.size());
         Json devices = Json::array();
-        for (size_t i = 1; i < values.size(); ++i) {
+        for (size_t i = 0; i < values.size(); ++i) {
             const auto& pose = values[i];
             if (!pose.connected) continue;
             const auto& v = pose.velocity;
             const auto& w = pose.angular_velocity;
-            devices.push_back({i, pose.valid ? std::hypot(v[0], v[1], v[2]) : 0,
-                                  pose.valid ? std::hypot(w[0], w[1], w[2]) : 0});
+            // -1 marks an untracked device: its motion is unknown, not resting.
+            devices.push_back({i, pose.valid ? std::hypot(v[0], v[1], v[2]) : -1,
+                                  pose.valid ? std::hypot(w[0], w[1], w[2]) : -1});
         }
         std::cout << devices.dump() << std::endl;
         sleep(period);

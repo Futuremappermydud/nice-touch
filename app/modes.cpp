@@ -136,13 +136,10 @@ Decision Modes::decide(double now) {
             mode == "auto" && owner == "frame" && !handover && frame_report_ok && live,
             mode == "auto" && owner == "quest" && !frames.empty()};
 }
-std::optional<int> probe_period(const std::optional<std::pair<double, double>>& motion) {
-    if (!motion) return 50000;
-    const auto [speed, spin] = *motion;
-    if (speed < .015 && spin < .06) return resting_period;
-    if (speed < .05 && spin < .25) return 24000;
-    if (speed < .4 && spin < 2) return 50000;
-    return {};
+bool resting(const std::pair<double, double>& motion) { return motion.first < .015 && motion.second < .06; }
+std::optional<int> probe_period(const Motion& frame, const Motion& head, double rested) {
+    if (!frame || !head || !resting(*frame) || resting(*head)) return {};
+    return rested >= settle_seconds ? resting_period : settling_period;
 }
 bool TouchWake::armed(uint64_t id) const {
     const auto it = tracks.find(id);

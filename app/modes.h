@@ -43,8 +43,15 @@ public:
     Decision decide(double now);
 };
 
-constexpr int resting_period = 12000;
-std::optional<int> probe_period(const std::optional<std::pair<double, double>>& motion);
+constexpr int resting_period = 12000, settling_period = 50000;
+// The Frame pair must rest this long before the probe runs at resting_period.
+constexpr double settle_seconds = 3;
+using Motion = std::optional<std::pair<double, double>>;
+// motion: largest speed and spin over the last second; none when unknown or untracked.
+bool resting(const std::pair<double, double>& motion);
+// The probe costs the Frame links packets, so it runs only while the Frame pair is tracked and set down
+// and the headset is moving: someone wearing it has put the Frame controllers down (issue #6).
+std::optional<int> probe_period(const Motion& frame, const Motion& head, double rested);
 
 class TouchWake {
     struct Track {

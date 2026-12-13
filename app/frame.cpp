@@ -138,6 +138,7 @@ std::optional<std::pair<double, double>> MotionMonitor::motion(const std::vector
         if (it == samples.end() || it->second.empty() || time - it->second.back()[0] > 1) return {};
         for (const auto& sample : it->second) {
             if (time - sample[0] > 1) continue;
+            if (sample[1] < 0 || sample[2] < 0) return {};
             speed = std::max(speed, sample[1]);
             spin = std::max(spin, sample[2]);
         }

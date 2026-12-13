@@ -243,12 +243,16 @@ void unpaired() {
 }
 
 void probe_rates() {
-    assert(probe_period({{.005, .02}}) == resting_period);
-    assert(probe_period({{.03, .05}}) == 24000);
-    assert(probe_period({{.2, .5}}) == 50000);
-    assert(!probe_period({{1, .5}}));
-    assert(!probe_period({{.1, 4}}));
-    assert(probe_period({}) == 50000);
+    // The probe runs only while the Frame pair rests and the headset moves.
+    const Motion set_down{{.005, .02}}, head{{.1, .3}};
+    assert(probe_period(set_down, head, settle_seconds) == resting_period);
+    assert(probe_period(set_down, head, 1) == settling_period);
+    assert(!probe_period(set_down, {{.005, .02}}, 10));  // headset lying still
+    assert(!probe_period(set_down, {}, 10));             // headset untracked
+    assert(!probe_period({}, head, 10));                 // Frame pair untracked
+    assert(!probe_period({{.03, .05}}, head, 10));       // held still
+    assert(!probe_period({{.2, .5}}, head, 10));
+    assert(!probe_period({{1, .5}}, head, 10));
 }
 }
 int main() {

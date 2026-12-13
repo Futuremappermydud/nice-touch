@@ -21,21 +21,23 @@ While Roy runs Valve's firmware with Frame links up, the service holds Roy's SWD
 
 The beacons carry the bonded host's address and a timestamp on MPSL's µs timeline. A CRC-valid packet on the request address is copied out, and the service decrypts it (`legacy_iv` of the second interval's timestamp) to get the controller ID. B and C steer to their offsets from A's latest start. Every RADIO register the stub touches is saved at the start of a slot and restored at the end. The sessions end on their own 3 s after the service stops sending keepalives. With no Frame link up, Valve's firmware scans almost all the time and blocks the slots, so the probe runs only next to live links. It re-requests on SESSION_IDLE, and the service reloads it if its cycle counter stalls.
 
-Cost to the Frame links, measured with both connected (packets received per second, both links): 24 ms period, 12.8% fewer; 48 ms, 6.4%; 96 ms, 2.6%. So the period follows the Frame controllers' motion over the last second (largest speed and spin of either, from SteamVR poses via [`app/vr.cpp`](../app/vr.cpp), `IVRSystem_026` slot 12):
+Cost to the Frame links, measured with both connected (packets received per second, both links): 24 ms period, 12.8% fewer; 48 ms, 6.4%; 96 ms, 2.6%. So the probe runs only when someone wearing the headset has put the Frame controllers down. It uses the largest speed and spin over the last second of the Frame controllers and of the headset, from SteamVR poses via [`app/vr.cpp`](../app/vr.cpp), `IVRSystem_026` slot 12:
 
-| Frame pair | Speed, spin | Probe |
+| Frame pair | Headset | Probe |
 | --- | --- | --- |
-| Resting: set down, or untracked (the headset isn't tracking) | < 0.015 m/s, < 0.06 rad/s | every 12 ms; one fast gap switches |
-| Held still | < 0.05 m/s, < 0.25 rad/s | every 24 ms |
-| Moving slowly | < 0.4 m/s, < 2 rad/s | every 50 ms |
-| Moving more | | paused: the slots stay (once a second) but the radio is left alone |
+| Resting (< 0.015 m/s, < 0.06 rad/s) for 3 s | moving (not resting) | every 12 ms; one fast gap switches |
+| Resting for under 3 s | moving | every 50 ms |
+| Held, moving, or untracked in the last second | any | paused: the slots stay (once a second) but the radio is left alone |
+| any | resting or untracked (not worn) | paused |
+
+Earlier versions probed while the Frame controllers were in use: every 24 ms held still, every 50 ms moving slowly. They also counted an untracked controller as resting, so a moment of lost tracking sent the probe to 12 ms, which cost the links about a quarter of their packets. Frame controllers then dropped and tracked badly in automatic mode ([issue #6](https://github.com/Futuremappermydud/nice-touch/issues/6)). Measured on 2026-12-13: a worn headset's quietest second was 0.036 m/s and 0.22 rad/s, and one lying unworn reads as untracked.
 
 Telling a pick-up from leftover seeking (`TouchWake` in `app/modes.cpp`, measured 2026-12-09):
 
 - A seeking Touch Plus listens in windows (requests ≤ 0.6 s apart). One that is moving, held or just picked up opens a window every ~1.2 s. One lying still opens one every ~4.2 s (often heard every 8.4 s), for 10+ minutes. Pressing buttons on a slow-seeking one switched it to 1.1 s gaps at once.
 - Every Touch Plus starts disarmed. It arms after 30 s of listening with no gap ≤ 2 s (at least 3 windows heard), or after 10 s of silence. A controller connected when Roy left the Quest pair needs 60 s of silence instead: once a leftover controller was quiet for a while, then showed 4.3, 8.5 and 9.6 s gaps, then fast ones.
 - An armed Touch Plus with two gaps of 0.7–2 s within 5 s has woken.
-- While the Frame pair has rested for 2 s, and Roy went to it at least 15 s ago, any Touch Plus with one gap of 0.8–1.6 s wins, armed or not. Slow seeking never showed such a gap. This covers holding a Touch Plus when you put the Frame controllers down. A wrong guess costs little, because picking up a Frame controller switches back.
+- While the probe runs at 12 ms (the Frame pair has rested for 3 s), and Roy went to it at least 15 s ago, any Touch Plus with one gap of 0.8–1.6 s wins, armed or not. Slow seeking never showed such a gap. This covers holding a Touch Plus when you put the Frame controllers down. A wrong guess costs little, because picking up a Frame controller switches back.
 - `/dev/shm/nice-touch-probe.log` lists every request heard since the probe last started.
 
 Approaches tried and dropped:

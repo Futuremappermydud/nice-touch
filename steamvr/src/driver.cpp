@@ -7,6 +7,7 @@
 
 #include <openvr_driver.h>
 
+#include <dirent.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -29,6 +30,8 @@
 #include <mutex>
 #include <string>
 #include <thread>
+
+#include <nlohmann/json.hpp>
 
 #include "exposure_tap.h"
 #include "qtap.h"
@@ -132,16 +135,78 @@ double QuestAccelerationWeight(double h) {
     return h < 0.026 ? 0.49915 * h * h : 0.0002635 + 0.00226 * h + 0.02242 * h * h;
 }
 
-// Text of a file under this driver's resources directory, or "" if it cannot be read.
-std::string ReadResource(const char *relative) {
+// This driver's resources directory, or "" if it cannot be found.
+std::string ResourceDir() {
     Dl_info info{};
-    if (!dladdr(reinterpret_cast<void *>(&ReadResource), &info) || !info.dli_fname) return "";
+    if (!dladdr(reinterpret_cast<void *>(&ResourceDir), &info) || !info.dli_fname) return "";
     std::string path = info.dli_fname;  // .../nice_touch/bin/linuxarm64/driver_nice_touch.so
     for (int i = 0; i < 3; ++i) path = path.substr(0, path.rfind('/'));
-    std::ifstream file(path + "/resources/" + relative);
+    return path + "/resources";
+}
+
+// Text of a file under this driver's resources directory, or "" if it cannot be read.
+std::string ReadResource(const char *relative) {
+    std::ifstream file(ResourceDir() + "/" + relative);
     std::stringstream text;
     text << file.rdbuf();
     return text.str();
+}
+
+// SteamVR's installation root, from vrserver's path (<root>/bin/linuxarm64/vrserver).
+std::string SteamVrRoot() {
+    char exe[4096];
+    const ssize_t size = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (size <= 0) return "/opt/steamvr";
+    std::string path(exe, size);
+    for (int i = 0; i < 3 && path.rfind('/') != std::string::npos; ++i) path = path.substr(0, path.rfind('/'));
+    return path.empty() ? "/opt/steamvr" : path;
+}
+
+// The render model to show for one hand. SteamVR's dashboard laser starts at the model's "tip"
+// component, which Valve's Touch Plus model puts 1.67 cm toward the inside of the hand (issue #5).
+// This writes a copy of that model, its files linked, with the tip moved `inward` metres from the
+// controller's centre line and, if given, tilted down by `tilt` degrees. The default, 0.7 cm, is where the
+// model's openxr_aim pose (Meta's own pointer) starts; the centre line looked too far out. Falls back to the stock model.
+std::string RenderModel(bool right, float inward, float tilt) {
+    const std::string side = right ? "right" : "left";
+    const std::string stock = "oculus_quest_plus_controller_" + side, name = "nice_touch_plus_" + side;
+    const std::string from = SteamVrRoot() + "/resources/rendermodels/" + stock;
+    const std::string resources = ResourceDir(), to = resources + "/rendermodels/" + name;
+    try {
+        if (resources.empty()) throw std::runtime_error("driver directory not found");
+        std::ifstream source(from + "/" + stock + ".json");
+        if (!source) throw std::runtime_error("cannot read " + from);
+        auto model = nlohmann::json::parse(source);
+        auto &tip = model.at("components").at("tip").at("component_local");
+        tip.at("origin").at(0) = right ? -inward : inward;
+        if (std::isfinite(tilt)) tip.at("rotate_xyz").at(0) = -tilt;
+        mkdir((resources + "/rendermodels").c_str(), 0755);
+        if (mkdir(to.c_str(), 0755) != 0 && errno != EEXIST) throw std::runtime_error("cannot create " + to);
+        DIR *dir = opendir(from.c_str());
+        if (!dir) throw std::runtime_error("cannot list " + from);
+        while (const dirent *entry = readdir(dir)) {
+            const std::string file = entry->d_name;
+            if (file == "." || file == ".." || file == stock + ".json") continue;
+            const std::string link = to + "/" + file;
+            unlink(link.c_str());
+            if (symlink((from + "/" + file).c_str(), link.c_str()) != 0) {
+                closedir(dir);
+                throw std::runtime_error("cannot link " + link);
+            }
+        }
+        closedir(dir);
+        const std::string temp = to + "/." + name + ".json.tmp";
+        {
+            std::ofstream out(temp, std::ios::trunc);
+            out << model.dump(2) << '\n';
+            if (!out.flush()) throw std::runtime_error("cannot write " + temp);
+        }
+        if (rename(temp.c_str(), (to + "/" + name + ".json").c_str()) != 0) throw std::runtime_error("cannot write model");
+        return "{nice_touch}" + name;
+    } catch (const std::exception &error) {
+        Log("nice_touch: using the stock %s render model: %s\n", side.c_str(), error.what());
+        return stock;
+    }
 }
 
 // Reads the service's shared block, reopening it when the service restarts.
@@ -207,9 +272,10 @@ struct ArmModel {
 
 class TouchPlusController : public ITrackedDeviceServerDriver {
 public:
-    TouchPlusController(bool right, uint64_t serial, ArmModel arm, double recenter_hold, std::string xr_config)
+    TouchPlusController(bool right, uint64_t serial, ArmModel arm, double recenter_hold, std::string xr_config,
+                        std::string render_model)
         : serial_id_(serial), right_(right), arm_(arm), recenter_hold_(recenter_hold),
-          xr_config_(std::move(xr_config)) {
+          xr_config_(std::move(xr_config)), render_model_(std::move(render_model)) {
         char text[64];
         snprintf(text, sizeof(text), "TouchPlus-%016llx", static_cast<unsigned long long>(serial));
         serial_ = text;
@@ -230,8 +296,7 @@ public:
         VRProperties()->SetStringProperty(props, Prop_ModelNumber_String,
                                           right_ ? "Touch Plus (Right Controller)" : "Touch Plus (Left Controller)");
         VRProperties()->SetStringProperty(props, Prop_SerialNumber_String, serial_.c_str());
-        VRProperties()->SetStringProperty(props, Prop_RenderModelName_String,
-                                          right_ ? "oculus_quest_plus_controller_right" : "oculus_quest_plus_controller_left");
+        VRProperties()->SetStringProperty(props, Prop_RenderModelName_String, render_model_.c_str());
         VRProperties()->SetStringProperty(props, Prop_ControllerType_String, "nice_touch");
         VRProperties()->SetStringProperty(props, Prop_InputProfilePath_String, "{nice_touch}/input/touch_plus_profile.json");
         VRProperties()->SetStringProperty(props, Prop_RegisteredDeviceType_String,
@@ -635,6 +700,7 @@ private:
     double recenter_hold_;
     std::string serial_;
     std::string xr_config_;
+    std::string render_model_;
     XrFeed feed_;
     double next_feed_start_ = 0;
     double next_event_retry_ = 0;
@@ -700,6 +766,9 @@ public:
         arm_.elbow_forward = Setting("elbowForward", arm_.elbow_forward);
         arm_.forearm = Setting("forearmLength", arm_.forearm);
         recenter_hold_ = Setting("recenterHoldSeconds", 1.0);
+        const float laser_inward = Setting("laserInward", 0.007), laser_tilt = Setting("laserTilt", NAN);
+        right_.render_model = RenderModel(true, laser_inward, laser_tilt);
+        left_.render_model = RenderModel(false, laser_inward, laser_tilt);
         right_.reader = std::make_unique<StateReader>(path);
         left_.reader = std::make_unique<StateReader>("/dev/shm/nice-touch-left");
         const char *runtime = std::getenv("XDG_RUNTIME_DIR");
@@ -779,6 +848,7 @@ private:
     struct Device {
         std::unique_ptr<StateReader> reader;
         std::string xr_config;
+    std::string render_model;
         std::unique_ptr<TouchPlusController> pending;
         std::unique_ptr<TouchPlusController> active;
         double next_add_try = 0;
@@ -801,7 +871,7 @@ private:
             if (state && !active && !device.pending && now >= device.next_add_try) {
                 // RunFrame registers the device on SteamVR's thread.
                 device.pending = std::make_unique<TouchPlusController>(
-                    right, state->serial, arm_, recenter_hold_, device.xr_config);
+                    right, state->serial, arm_, recenter_hold_, device.xr_config, device.render_model);
             }
         }
         if (active) active->Update(state, now, device.trigger_down, either_trigger_down, trigger_pressed);

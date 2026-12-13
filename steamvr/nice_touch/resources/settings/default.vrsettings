@@ -8,6 +8,7 @@
 		"elbowDown": 0.48,
 		"elbowForward": -0.02,
 		"forearmLength": 0.32,
-		"recenterHoldSeconds": 1.0
+		"recenterHoldSeconds": 1.0,
+		"laserInward": 0.007
 	}
 }

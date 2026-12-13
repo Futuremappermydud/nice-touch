@@ -324,10 +324,12 @@ class Service {
             const double time = now();
             if (!tick(time).probe || pair_requested) return;
             motion.poll(time);
-            period = probe_period(motion.motion(indices(), time));
-            if (period != resting_period) resting_since = -1;
+            const auto frame_motion = motion.motion(indices(), time);
+            if (!frame_motion || !resting(*frame_motion)) resting_since = -1;
             else if (resting_since < 0) resting_since = time;
-            const bool quick = resting_since >= 0 && time - resting_since >= 2 && time - modes.since >= 15;
+            const double rested = resting_since < 0 ? 0 : time - resting_since;
+            period = probe_period(frame_motion, motion.motion({0}, time), rested);
+            const bool quick = period == resting_period && time - modes.since >= 15;
             const auto response = radio.poll(period, reload);
             if (stopping) return;
             reload = false;
