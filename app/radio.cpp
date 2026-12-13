@@ -176,6 +176,20 @@ void Input::update(uint8_t id, const Bytes& frame, size_t at) {
     }
     }
 }
+void Input::update_stylus(const Bytes& r) {
+    // MX Ink stylus report (notification id 20; r[0]=0x04). Mapping: tip -> trigger, side/squeeze ->
+    // grip, front button -> A, middle -> B, Meta (eraser end) -> System. Pressures are NOT inverted
+    // (rest = 0), unlike the controller's trigger/grip. Button bits mirror shared_state.h: A=0x01,
+    // B=0x02, System=0x08; touches: A=0x01, B=0x02, grip=0x20.
+    if (r.size() < 5) return;
+    const int tip = r[1] | ((r[2] & 0x0F) << 8);
+    const int side = (r[2] >> 4) | (r[3] << 4);
+    trigger = round_input(tip / 4095.0);
+    grip = round_input(side / 4095.0);
+    const uint8_t b = r[4];
+    buttons = (b & 0x01 ? 0x01u : 0) | (b & 0x02 ? 0x02u : 0) | (b & 0x04 ? 0x08u : 0);
+    touches = (b & 0x08 ? 0x01u : 0) | (b & 0x20 ? 0x02u : 0) | (b & 0x10 ? 0x20u : 0);
+}
 Host::Host(RoyLink& connection, Bond primary, const std::optional<Bond>& secondary)
     : token(read<uint32_t>(random_bytes(4))), nonce(read<uint16_t>(random_bytes(2))),
       link(connection), bond(std::move(primary)) {
@@ -267,8 +281,11 @@ void Host::accept(uint32_t ring_slot) {
     }
     if (!plain || plain->size() < 25 || (*plain)[0] != 0 || ((*plain)[1] & 7) != 1) return;
     const auto id = read<uint64_t>(*plain, 2);
+    heard[id] = now();
     const uint8_t endpoint = second && second->bond.id == id ? 3 : 1;
-    if (second && id != bond.id && endpoint != 3) return;
+    // Only this session's endpoints. Other bonded devices share the network key (the stylus does),
+    // so without this a single-controller session would hand them the primary slot.
+    if (id != bond.id && endpoint != 3) return;
     if (second && link.word(mailbox + 0x14)) return;
     log("beacon " + std::to_string(beacon) + ": connection request from " + hex(id, 16));
     Bytes response{1, 0, 18};
@@ -332,10 +349,16 @@ std::optional<Frame> Host::poll(bool accept_connections) {
         }
     }
     if (offset) rx_index = rx_count;
-    if (rx_count - rx_index > 64) rx_index = rx_count - 64;
-    while (rx_index != rx_count) {
-        const auto slot = rx_index++ % 64;
-        if (accept_connections) accept(slot);
+    // The ring only holds uplinks from devices that aren't hosted: connection requests. Each costs
+    // a few SWD reads (~10 ms), and an idle bonded controller sends bursts of ~35 every 4 s, so
+    // draining them all starved the hosted controllers' frames for ~350 ms. Requests repeat, so
+    // looking at the newest one every 30 ms is enough.
+    if (rx_index != rx_count) {
+        if (accept_connections && received >= next_accept) {
+            next_accept = received + .03;
+            accept((rx_count - 1) % 64);
+        }
+        rx_index = rx_count;
     }
     constexpr int ids[] = {4, 0, 9, 3, 2};
     constexpr int offsets[] = {60, 61, 62, 64, 67};

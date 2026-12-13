@@ -16,6 +16,8 @@ const fs::path right_bond = state_dir() / "right-touch-plus.bond.json";
 const fs::path left_bond = state_dir() / "left-touch-plus.bond.json";
 const fs::path right_state = "/dev/shm/nice-touch-right";
 const fs::path left_state = "/dev/shm/nice-touch-left";
+const fs::path stylus_bond = state_dir() / "stylus.bond.json";
+const fs::path stylus_state = "/dev/shm/nice-touch-stylus";
 
 struct Options {
     fs::path bond = right_bond, state = right_state;
@@ -108,6 +110,10 @@ class Service {
     KnownControllers known;
     SteamVrPower power;
     std::unique_ptr<Publisher> primary, left;
+    // The MX Ink stylus swaps in for the right Touch Plus (one right hand at a time, like Quest).
+    std::optional<Bond> stylus;
+    std::unique_ptr<Publisher> stylus_out;
+    bool stylus_primary = false;
     std::vector<ControllerStream> streams;
     std::vector<std::string> scanning;
     std::set<uint64_t> recent;
@@ -246,7 +252,9 @@ class Service {
     void quest_session() {
         RadioLock radio_lock;
         RoyLink link;
-        Host host(link, *bond, secondary);
+        const bool use_stylus = stylus_primary && stylus;
+        Host host(link, use_stylus ? *stylus : *bond, secondary);
+        host.stylus = use_stylus;
         struct Reset {
             RoyLink& link;
             ~Reset() { link.reset(); }
@@ -259,7 +267,11 @@ class Service {
         radio_error.clear();
         scanning = targets;
         streams.reserve(2);
-        streams.emplace_back(host, *primary, args.leds, args.hand);
+        // One right hand at a time: whichever of the right Touch Plus and the stylus isn't hosted
+        // reads disconnected, so SteamVR never sees two right hands.
+        if (use_stylus) primary->disconnect();
+        else if (stylus_out) stylus_out->disconnect();
+        streams.emplace_back(host, use_stylus ? *stylus_out : *primary, args.leds, use_stylus ? "stylus" : args.hand);
         if (host.second && left) streams.emplace_back(*host.second, *left, args.leds, "left");
         struct Clear {
             Service& service;
@@ -271,10 +283,12 @@ class Service {
                 service.scanning.clear();
                 service.primary->disconnect();
                 if (service.left) service.left->disconnect();
+                if (service.stylus_out) service.stylus_out->disconnect();
             }
         } clear{*this};
         PhaseLock phase(host, args.leds.period, args.leds.delay);
-        double next_scan = now() + .25, next_summary = now() + 60;
+        double next_scan = now() + .25, next_summary = now() + 60, next_swap = now();
+        const double started = now();
         while (!stopping) {
             const double time = now();
             phase.step();
@@ -292,6 +306,25 @@ class Service {
             if (time >= next_summary) {
                 next_summary += 60;
                 for (const auto& stream : streams) log(stream.side + ": " + stream.host.summary());
+            }
+            if (stylus && time >= next_swap && time - started >= 3) {
+                next_swap = time + .1;
+                // Like Quest: the stylus holds the right-hand slot whenever it's awake, and the right
+                // Touch Plus takes it back once the stylus sleeps. An unhosted MX Ink knocks every ~2 s
+                // while awake (moving or not) and goes silent when asleep; a hosted one never knocks.
+                auto knocking = [&](uint64_t id) {
+                    const auto it = host.heard.find(id);
+                    return it != host.heard.end() && time - it->second < 2.5;
+                };
+                std::string reason;
+                if (!use_stylus && knocking(stylus->id)) reason = "MX Ink stylus is awake";
+                else if (use_stylus && !streams[0].connected && !knocking(stylus->id) && knocking(bond->id))
+                    reason = "MX Ink stylus is asleep";
+                if (!reason.empty()) {
+                    stylus_primary = !use_stylus;
+                    log(reason + ": " + (stylus_primary ? "it" : "the right Touch Plus") + " takes the right-hand slot");
+                    return;
+                }
             }
             if (!tick(time).quest || pair_requested) {
                 log("handing Roy to " + (pair_requested ? std::string("pairing") : "the Frame controllers: " + modes.reason));
@@ -339,14 +372,18 @@ class Service {
             last = time;
             if (response.packet) {
                 const uint64_t id = response.controller.value_or(0);
-                const std::string side = id == bond->id ? args.hand : secondary && id == secondary->id ? "left" : "";
+                const bool pen = stylus && id == stylus->id;
+                const std::string side = id == bond->id || pen ? args.hand : secondary && id == secondary->id ? "left" : "";
                 const bool woke = !side.empty() && wake.heard(id, quick);
+                // The stylus wakes into the right-hand slot; the right Touch Plus takes it back.
+                if (woke && side == args.hand) stylus_primary = pen;
                 heard_log << std::fixed << std::setprecision(2) << time << " clock " << wake.clock << ' '
                           << (side.empty() ? hex(id, 16) : side) << " period " << period.value_or(0)
                           << " quick " << quick << " armed " << (!side.empty() && wake.armed(id))
                           << (woke ? " WAKE" : "") << std::endl;
                 if (woke) {
-                    log(side + " Touch Plus picked up (" + wake.describe(id) + "): switching to the Quest controllers");
+                    log((pen ? std::string("MX Ink stylus") : side + " Touch Plus") + " picked up ("
+                        + wake.describe(id) + "): switching to the Quest controllers");
                     modes.touch_woke(side, time);
                 }
             }
@@ -367,8 +404,11 @@ class Service {
     void load_bonds() {
         primary.reset();
         left.reset();
+        stylus_out.reset();
         bond.reset();
         secondary.reset();
+        stylus.reset();
+        stylus_primary = false;
         args = requested;
         modes.quest_paired = false;
         const auto selected = paired(requested);
@@ -393,8 +433,22 @@ class Service {
         if (secondary) left = std::make_unique<Publisher>(left_state, 0, args.roy_shared);
         recent.insert(bond->id);
         if (secondary) recent.insert(secondary->id);
+        if (args.hand == "right" && fs::exists(stylus_bond)) {
+            try {
+                auto pen = load_bond(stylus_bond);
+                require(pen.host == bond->host && pen.network == bond->network && pen.id != bond->id
+                            && (!secondary || pen.id != secondary->id),
+                        "the stylus is on a different Pulsar network; pair it again");
+                stylus = std::move(pen);
+                stylus_out = std::make_unique<Publisher>(stylus_state, 1, args.roy_shared);
+                recent.insert(stylus->id);
+            } catch (const std::exception& error) {
+                log("cannot use the stylus pairing: " + std::string(error.what()));
+            }
+        }
         modes.quest_paired = true;
-        log("hosting the " + args.hand + (secondary ? " and left" : "") + " Touch Plus");
+        log("hosting the " + args.hand + (secondary ? " and left" : "") + " Touch Plus"
+            + (stylus ? "; the MX Ink stylus swaps in for the right one" : ""));
     }
     // While pairing, the Frame controllers are off the radio, so their state says nothing about switching.
     void pairing_tick() {
