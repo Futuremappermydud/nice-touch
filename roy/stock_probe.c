@@ -26,15 +26,28 @@
  * alone, so resuming needs no new sessions.
  *
  * The sessions end on their own when the host stops incrementing keepalive for idle_limit_us, or
- * when it sets stop. */
+ * when it sets stop.
+ *
+ * Every Roy build moves the stock heap, so the stub is position-independent (-fropi) and the
+ * host loads it at the same offset into whichever heap it claimed (app/wake_radio.cpp). The
+ * claim, from the heap base B (0x2001D090 in the stock build roy/stock_probe.ld is linked for):
+ *
+ *   B + 0x010   SESSIONS + 1 MPSL records of 48 bytes
+ *   ...         private stack, down from the state block
+ *   B + 0x870   state block (0x280 bytes)
+ *   B + 0xaf0   this code, run through the Code RAM alias, up to B + 0x13f0
+ *
+ * The stock MPSL entry points come from the host too (state.links), found in the running
+ * build by app/stock_image.h. */
+#define static_assert _Static_assert
 #include <stdint.h>
 
-#define STATE_ADDRESS 0x2001d900u
-#define RECORDS 0x2001d0a0u /* SESSIONS + 1 MPSL records of 48 bytes */
 #define SESSIONS 3
-#define STUB_START 0x0081db80u
-#define STUB_END 0x0081e480u
-#define PRIVATE_STACK_TOP 0x2001d900u
+#define DATA_ALIAS (0x20000000u - 0x00800000u) /* SRAM address minus its Code RAM alias */
+#define STATE_SIZE 0x280u
+#define RECORDS_BELOW_STATE 0x860u
+#define CODE_SIZE 0x900u
+#define OLDER_STUBS 0x980u /* roy/stock_bursts.c also loaded its code this far below ours */
 
 #define MMIO(a) (*(volatile uint32_t *)(a))
 #define RADIO(o) MMIO(0x40001000u + (o))
@@ -137,6 +150,10 @@ struct state {
     uint32_t heard_timestamp;  /* 0x23c low word of the heard cycle's first beacon timestamp */
     uint32_t idle_signals;     /* 0x240 SESSION_IDLE: a session had nothing pending */
     uint32_t paused;           /* 0x244 host: keep the sessions but leave the radio alone */
+    struct {                   /* 0x248 host: the running build's MPSL, Thumb bit set */
+        uint32_t open, request, close, count_set;
+        uint32_t session_table; /* 0x258 */
+    } links;
 };
 static_assert(__builtin_offsetof(struct state, frequency) == 0x74, "layout");
 static_assert(__builtin_offsetof(struct state, beacon) == 0x80, "layout");
@@ -146,8 +163,8 @@ static_assert(__builtin_offsetof(struct state, resume) == 0x1b4, "layout");
 static_assert(__builtin_offsetof(struct state, request) == 0x1c0, "layout");
 static_assert(__builtin_offsetof(struct state, heard_timestamp) == 0x23c, "layout");
 static_assert(__builtin_offsetof(struct state, idle_signals) == 0x240, "layout");
-static_assert(sizeof(struct state) <= 0x280, "state overlaps the stub");
-#define S ((volatile struct state *)STATE_ADDRESS)
+static_assert(__builtin_offsetof(struct state, links) == 0x248, "layout");
+static_assert(sizeof(struct state) <= STATE_SIZE, "state overlaps the stub");
 #define MAGIC 0x45425250u /* 'PRBE' */
 
 typedef const volatile struct result *(*callback_t)(uint8_t, uint32_t);
@@ -155,12 +172,23 @@ typedef int32_t (*open_t)(callback_t, volatile uint8_t *);
 typedef int32_t (*request_t)(uint8_t, const volatile struct request *);
 typedef int32_t (*close_t)(uint8_t);
 typedef int32_t (*count_set_t)(void *, uint8_t);
-#define OPEN ((open_t)0x10581u)
-#define REQUEST ((request_t)0x18949u)
-#define CLOSE ((close_t)0x189bfu)
-#define COUNT_SET ((count_set_t)0x18a01u)
-#define SESSION_TABLE 0x200003b0u
+#define OPEN ((open_t)S->links.open)
+#define REQUEST ((request_t)S->links.request)
+#define CLOSE ((close_t)S->links.close)
+#define COUNT_SET ((count_set_t)S->links.count_set)
+#define SESSION_TABLE (S->links.session_table)
 #define SESSION_SIZE 48
+
+void probe_entry(void);
+
+/* Where this load runs: -fropi makes the address of code PC-relative. */
+static inline uint32_t stub_start(void) { return (uint32_t)&probe_entry & ~1u; }
+static inline volatile struct state *state_block(void) {
+    return (volatile struct state *)(stub_start() + DATA_ALIAS - STATE_SIZE);
+}
+__attribute__((used)) volatile struct state *probe_state(void) { return state_block(); }
+#define S (state_block())
+#define RECORDS ((uint32_t)S - RECORDS_BELOW_STATE)
 
 static int before(uint32_t deadline) {
     return (int32_t)(DWT_CYCLES - deadline) < 0;
@@ -335,7 +363,7 @@ static void fail(int32_t step, int32_t code) {
     S->done = 1;
 }
 
-extern "C" __attribute__((used)) void probe_start(void) {
+__attribute__((used)) void probe_start(void) {
     DEMCR |= 1u << 24;
     DWT_CONTROL |= 1;
     /* Close the sessions an earlier load of ours left open. Close calls the callback with
@@ -345,7 +373,7 @@ extern "C" __attribute__((used)) void probe_start(void) {
     for (uint8_t k = 0; k < count; ++k) {
         uint8_t *record = records + SESSION_SIZE * k;
         volatile uint32_t *callback = (volatile uint32_t *)(record + 0x20);
-        if (record[0x26] && *callback >= 0x0081d200u && *callback < STUB_END) {
+        if (record[0x26] && *callback >= stub_start() - OLDER_STUBS && *callback < stub_start() + CODE_SIZE) {
             *callback = (uint32_t)on_signal;
             int32_t r = CLOSE(k);
             if (r) return fail(1, r);
@@ -371,17 +399,19 @@ extern "C" __attribute__((used)) void probe_start(void) {
     S->magic = MAGIC;
 }
 
-/* Runs once from the sleeping wdt_thread_id (roy/stock_timeslots.py call_in_thread), on a
- * private stack, with interrupts enabled as MPSL's API requires, then returns to arch_swap. */
-extern "C" __attribute__((naked, section(".text.entry"), used)) void probe_entry(void) {
+/* Runs once from the sleeping wdt_thread_id (app/wake_radio.cpp dispatch), on a private stack
+ * that ends at the state block, with interrupts enabled as MPSL's API requires, then returns to
+ * arch_swap at state.resume. */
+__attribute__((naked, section(".text.entry"), used)) void probe_entry(void) {
     __asm volatile(
         "sub sp, #8\n"
-        "push {r0-r4, r12, lr}\n"
+        "push {r0-r5, r12, lr}\n"
         "mrs r0, apsr\n"
         "mrs r1, primask\n"
         "push {r0, r1}\n"
         "mov r4, sp\n"
-        "ldr r0, =%c1\n"
+        "bl probe_state\n"
+        "mov r5, r0\n"
         "mov sp, r0\n"
         "cpsie i\n"
         "bl probe_start\n"
@@ -390,11 +420,10 @@ extern "C" __attribute__((naked, section(".text.entry"), used)) void probe_entry
         "pop {r0, r1}\n"
         "msr primask, r1\n"
         "msr apsr_nzcvqg, r0\n"
-        "ldr r0, =%c0\n"
-        "ldr r0, [r0]\n"
+        "ldr r0, [r5, #%c0]\n"
         "orr r0, r0, #1\n"
-        "str r0, [sp, #28]\n"
-        "pop {r0-r4, r12, lr}\n"
+        "str r0, [sp, #32]\n"
+        "pop {r0-r5, r12, lr}\n"
         "ldr pc, [sp], #8\n"
-        :: "i"(STATE_ADDRESS + __builtin_offsetof(struct state, resume)), "i"(PRIVATE_STACK_TOP));
+        :: "i"(__builtin_offsetof(struct state, resume)));
 }

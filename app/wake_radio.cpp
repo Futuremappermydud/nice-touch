@@ -2,44 +2,73 @@
 
 namespace nt {
 namespace {
-constexpr uint32_t state = 0x2001d900;
-constexpr uint32_t entry = 0x0081db80;
+// roy/stock_probe.c's claim in the stock heap, from its base, and the base its ELF is linked for.
+constexpr uint32_t linked_heap_base = 0x2001d090;
+constexpr uint32_t state_offset = 0x870;
+constexpr uint32_t code_offset = 0xaf0;
 constexpr uint32_t data_alias = 0x20000000 - 0x00800000;
 constexpr uint32_t magic = 0x45425250;
-constexpr uint32_t heap_offset = 0x2000dbec;
 constexpr uint32_t heap_size = 0x1400;
-constexpr uint32_t swap_return = 0x2051c;
+constexpr uint32_t flash_size = 0x40000;
+const fs::path roy_firmware = "/opt/steamvr/drivers/frame_hmd/resources/firmware/roy";
 constexpr uint32_t paused_period = 1000000;
 constexpr uint64_t timestamp_base = uint64_t{1} << 32;
 constexpr uint8_t frequencies[] = {4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 28, 30, 32,
     34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62, 64, 66, 68, 70, 72, 74, 76, 78};
 constexpr unsigned seek_channels[] = {0, 17, 36};
 
-void verify_image(RoyLink& link) {
-    // These signatures guard the stock heap and thread layout used below.
-    const std::pair<uint32_t, const char*> signatures[] = {
-        {0x29c70, "0c480121eef7c4fe"},
-        {0x10580, "2de9f0410e46050004d0"},
-        {0x20c6c, "10b5074c2368c2180648"},
-        {swap_return, "9368d3f8b0007047"},
-    };
-    for (const auto& [address, bytes] : signatures) {
-        const auto expected = unhex(bytes);
-        require(link.bytes(address, expected.size()) == expected,
-                "Roy flash does not match the inspected stock build at 0x" + hex(address));
-    }
+bool still_running(RoyLink& link, const StockLayout& layout) {
+    for (const auto& [address, bytes] : layout.code)
+        if (link.bytes(address, bytes.size()) != bytes) return false;
+    return true;
 }
 
-void claim_heap(RoyLink& link) {
-    const auto used = link.word(heap_offset);
+StockLayout checked(StockLayout layout) {
+    require(layout.heap_base + heap_size <= stock_image::heap_end, "the stock heap has no room for the wake listener");
+    return layout;
+}
+
+// The running Roy build's routines and RAM (app/stock_image.h). SteamVR programs Roy from one of
+// the images it ships when it starts, so those are tried first and only confirmed against Roy:
+// reading all of Roy's flash over the bit-banged SWD takes ~14 s. A cached layout is rechecked
+// the same way, since SteamVR may have programmed another build since.
+const StockLayout& stock_layout(RoyLink& link) {
+    static std::optional<StockLayout> cached;
+    if (cached && still_running(link, *cached)) return *cached;
+    cached.reset();
+    std::error_code error;
+    for (const auto& entry : fs::directory_iterator(roy_firmware, error)) {
+        if (entry.path().extension() != ".hex") continue;
+        try {
+            auto layout = stock_image::discover(stock_image::from_intel_hex(contents(entry.path())));
+            if (!still_running(link, layout)) continue;
+            log("Roy runs " + entry.path().filename().string() + ": heap 0x" + hex(layout.heap_base)
+                + ", MPSL open 0x" + hex(layout.open) + ", arch_swap return 0x" + hex(layout.swap_return));
+            return cached.emplace(checked(std::move(layout)));
+        } catch (const std::exception& failure) {
+            log("Roy image " + entry.path().filename().string() + ": " + failure.what());
+        }
+    }
+    log("Roy runs none of SteamVR's images; reading its flash");
+    Bytes flash;
+    for (uint32_t address = 0; address < flash_size; address += 0x4000)
+        for (auto word : link.words(address, 0x1000)) append(flash, word);
+    auto layout = stock_image::discover(flash);
+    log("Roy flash: heap 0x" + hex(layout.heap_base) + ", MPSL open 0x" + hex(layout.open)
+        + ", arch_swap return 0x" + hex(layout.swap_return));
+    return cached.emplace(checked(std::move(layout)));
+}
+
+void claim_heap(RoyLink& link, const StockLayout& layout) {
+    const auto used = link.word(layout.heap_used);
     if (used == heap_size) return;
     require(used == 0 || used == 0xb00 || used == 0x1000,
             "the stock heap is already in use (" + std::to_string(used) + " bytes)");
-    link.write_words(heap_offset, {heap_size});
+    link.write_words(layout.heap_used, {heap_size});
 }
 
-uint32_t watchdog_thread(RoyLink& link) {
-    constexpr uint32_t thread_head = 0x200106f4 + 0x24;
+uint32_t watchdog_thread(RoyLink& link, const StockLayout& layout) {
+    const uint32_t thread_head = layout.kernel + 0x24;
     uint32_t thread = link.word(thread_head);
     for (int i = 0; i < 32 && thread >= 0x20000000 && thread <= 0x20020000 - 0x98; ++i) {
         const auto bytes = link.bytes(thread + 0x78, 32);
@@ -50,10 +79,12 @@ uint32_t watchdog_thread(RoyLink& link) {
     throw std::runtime_error("no Zephyr thread named wdt_thread_id");
 }
 
-void dispatch(RoyLink& link) {
+void dispatch(RoyLink& link, const StockLayout& layout, uint32_t state) {
     // Redirect a parked watchdog thread and let it resume at arch_swap after setup.
     // Halting Roy here would interrupt the stock radio scheduler.
-    const auto thread = watchdog_thread(link);
+    const auto swap_return = layout.swap_return;
+    const auto entry = layout.heap_base + code_offset - data_alias;
+    const auto thread = watchdog_thread(link, layout);
     const auto psp = link.word(thread + 0x50);
     require(psp >= 0x20000000 && psp <= 0x20020000 - 0x20 && !(psp & 3),
             "watchdog thread stack is outside Roy RAM");
@@ -64,7 +95,7 @@ void dispatch(RoyLink& link) {
     require(link.word(thread + 0x50) == psp, "wdt_thread_id ran during the redirect");
 }
 
-Bytes configuration(uint32_t host, uint16_t nonce, std::optional<int> cadence) {
+Bytes configuration(const StockLayout& layout, uint32_t host, uint16_t nonce, std::optional<int> cadence) {
     Bytes result;
     const uint32_t words[] = {
         0, 0, 0, 0, 0, 3000000, // header and keepalive timeout
@@ -88,6 +119,9 @@ Bytes configuration(uint32_t host, uint16_t nonce, std::optional<int> cadence) {
         }
     }
     require(result.size() == 0xf8, "invalid Roy wake listener configuration size");
+    result.resize(0x248);
+    for (auto value : {layout.open | 1, layout.request | 1, layout.close | 1, layout.count_set | 1, layout.session_table})
+        append(result, value);
     result.resize(0x280);
     return result;
 }
@@ -102,12 +136,14 @@ WakeRadio::~WakeRadio() {
 }
 
 void WakeRadio::start(std::optional<int> cadence) {
-    verify_image(link);
-    claim_heap(link);
+    const auto& layout = stock_layout(link);
+    claim_heap(link, layout);
+    state = layout.heap_base + state_offset;
     if (link.word(state) == magic && !link.word(state + 0x190)) stop();
     const auto firmware = checkout() / "build/stock-wake.elf";
-    link.command("load_image {" + firmware.string() + "} 0x" + hex(data_alias) + " elf");
-    auto bytes = configuration(bond.host, nonce, cadence);
+    // The probe is position-independent: load it at the same offset into this build's heap.
+    link.command("load_image {" + firmware.string() + "} 0x" + hex(data_alias + layout.heap_base - linked_heap_base) + " elf");
+    auto bytes = configuration(layout, bond.host, nonce, cadence);
     for (size_t offset = 0; offset < bytes.size();) {
         std::vector<uint32_t> words;
         const auto start = offset;
@@ -117,7 +153,7 @@ void WakeRadio::start(std::optional<int> cadence) {
     }
     if (!cadence) link.write_words(state + 0x244, {1});
     started = true;
-    dispatch(link);
+    dispatch(link, layout, state);
     const double deadline = now() + 3;
     while (now() < deadline) {
         const auto setup = link.words(state, 3);

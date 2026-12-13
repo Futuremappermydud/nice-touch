@@ -1,6 +1,6 @@
 """Listen for a waking Quest Touch Plus while Roy runs Valve's stock firmware.
 
-Loads roy/stock_probe.cpp into the running stock image (memory writes only; Roy is never
+Loads roy/stock_probe.c into the running stock image (memory writes only; Roy is never
 halted) and drives it: three MPSL timeslots per probe cycle send two Pulsar beacons 2 ms apart
 on a seek channel and listen for the connection request a seeking Touch Plus answers with.
 See docs/controller-switching.md.
@@ -28,6 +28,8 @@ STATE = 0x2001D900
 ENTRY = 0x0081DB80  # Code RAM alias of the stub's first instruction
 MAGIC = 0x45425250
 RESUME = STATE + 0x1B4
+STOCK_MPSL = (0x10580, 0x18948, 0x189BE, 0x18A00)  # open, request, close, count_set
+STOCK_SESSION_TABLE = 0x200003B0
 
 FREQUENCIES = (4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 28, 30, 32, 34, 36, 38, 40, 42,
                44, 46, 48, 50, 52, 54, 56, 58, 60, 62, 64, 66, 68, 70, 72, 74, 76, 78)
@@ -76,7 +78,7 @@ class Stats:
 
 
 def build(directory: Path) -> Path:
-    return build_firmware("stock_probe.cpp", "stock_probe.ld", directory / "stock_probe.elf", "-Os")
+    return build_firmware("stock_probe.c", "stock_probe.ld", directory / "stock_probe.elf", "-std=c11", "-Os", "-fropi")
 
 
 def beacon(channel: int, nonce: int, timestamp: int) -> bytes:
@@ -123,6 +125,10 @@ class WakeProbe:
         timing = struct.pack("<II3II", self.period_us or PAUSED_PERIOD_US, c_offset, beacon_slot, beacon_slot, c_slot, TX_AT_US)
         config = header + timing + struct.pack("<17I", *radio) + frequencies + beacons
         assert len(config) == 0xF8, hex(len(config))
+        # The stub takes the MPSL entry points from the host (app/stock_image.h finds them in
+        # other builds; st.verify_image limits this tool to the stock one).
+        links = struct.pack("<5I", *(address | 1 for address in STOCK_MPSL), STOCK_SESSION_TABLE)
+        config += bytes(0x248 - len(config)) + links
         self._write(STATE, config + bytes(0x280 - len(config)))
         st.call_in_thread(link, "wdt_thread_id", ENTRY, RESUME)
         deadline = time.monotonic() + 3

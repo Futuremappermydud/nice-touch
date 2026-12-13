@@ -1,5 +1,6 @@
 CXX ?= c++
 CLANGXX ?= clang++
+CLANG ?= clang
 CXXFLAGS ?= -O2 -g
 CXXFLAGS += -std=c++17 -Wall -Wextra -Werror -pthread
 # A checkout can carry development headers when the host's system image is read-only.
@@ -38,8 +39,8 @@ $(BUILD)/host-spi.elf: roy/host.cpp roy/host.ld Makefile | $(BUILD)
 	$(CLANGXX) $(HOST_FLAGS) -DROY_SPI_FRAMES $< -o $@
 $(BUILD)/listen.elf: roy/listen.cpp roy/listen.ld Makefile | $(BUILD)
 	$(CLANGXX) $(FIRMWARE) -Oz -Wl,-T,roy/listen.ld $< -o $@
-$(BUILD)/stock-wake.elf: roy/stock_probe.cpp roy/stock_probe.ld Makefile | $(BUILD)
-	$(CLANGXX) $(FIRMWARE) -Os -Wl,-T,roy/stock_probe.ld $< -o $@
+$(BUILD)/stock-wake.elf: roy/stock_probe.c roy/stock_probe.ld Makefile | $(BUILD)
+	$(CLANG) $(FIRMWARE) -std=c11 -Os -fropi -Wl,-T,roy/stock_probe.ld $< -o $@
 clean:
 	rm -rf $(BUILD)
 	$(MAKE) -C steamvr clean
@@ -48,6 +49,10 @@ $(BUILD)/test-modes: tests/modes.cpp app/modes.cpp $(HEADERS) | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -UNDEBUG -o $@ $(filter %.cpp,$^)
 $(BUILD)/test-update: tests/update.cpp app/update.h | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -UNDEBUG -o $@ $<
-check: $(BUILD)/test-modes $(BUILD)/test-update
+$(BUILD)/test-stock-image: tests/stock_image.cpp app/stock_image.h app/common.h | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -UNDEBUG -o $@ $<
+# Valve's Roy images aren't in the repository: they are checked when quest-extract/ has them.
+check: $(BUILD)/test-modes $(BUILD)/test-update $(BUILD)/test-stock-image
 	./$(BUILD)/test-modes
 	./$(BUILD)/test-update
+	./$(BUILD)/test-stock-image $(wildcard quest-extract/frame/roy_dongle_fw*.bin quest-extract/frame/*/roy_dongle_fw*.bin quest-extract/frame/*/roy_dongle_fw*.hex)

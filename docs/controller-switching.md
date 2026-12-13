@@ -13,11 +13,13 @@ Roy, the Frame's controller radio, runs either Valve's stock firmware (the Steam
 
 ### Touch Plus wake probe in the stock firmware
 
-While Roy runs Valve's firmware with Frame links up, the service holds Roy's SWD port and loads [`roy/stock_probe.cpp`](../roy/stock_probe.cpp) into its RAM through [`app/wake_radio.cpp`](../app/wake_radio.cpp). The standalone test probe is [`roy/stock_probe.py`](../roy/stock_probe.py). Roy is never halted. The stub opens three MPSL timeslot sessions and repeats them every probe period:
+While Roy runs Valve's firmware with Frame links up, the service holds Roy's SWD port and loads [`roy/stock_probe.c`](../roy/stock_probe.c) into its RAM through [`app/wake_radio.cpp`](../app/wake_radio.cpp). The standalone test probe is [`roy/stock_probe.py`](../roy/stock_probe.py). Roy is never halted. The stub opens three MPSL timeslot sessions and repeats them every probe period:
 
 - A (200 µs): a beacon on a seek channel (0, 17 and 36 in turn).
 - B, 2000 µs later: a beacon on that channel + hop.
 - C (290 µs, starting 4350 µs after A): a receive for the connection request.
+
+SteamVR ships more than one Roy build (`roy_dongle_fw.hex`, and `roy_dongle_fw_beta.hex` when `driver_cv` applies its beta firmware manifest), and each build moves the MPSL calls, `arch_swap`, `_kernel` and the stock heap. So nothing about the build is fixed in the app. [`app/stock_image.h`](../app/stock_image.h) finds the routines by their instructions, with call offsets masked, and reads the RAM addresses from their literal pools. The app tries SteamVR's images and keeps the one whose routines match Roy's flash, because reading all of Roy's flash over the bit-banged SWD takes about 14 s (it falls back to that). The stub is built `-fropi` and loaded at the same offset into the running build's heap, and it gets the MPSL entry points from the state block. `make check` runs the finder on any images in `quest-extract/`.
 
 The beacons carry the bonded host's address and a timestamp on MPSL's µs timeline. A CRC-valid packet on the request address is copied out, and the service decrypts it (`legacy_iv` of the second interval's timestamp) to get the controller ID. B and C steer to their offsets from A's latest start. Every RADIO register the stub touches is saved at the start of a slot and restored at the end. The sessions end on their own 3 s after the service stops sending keepalives. With no Frame link up, Valve's firmware scans almost all the time and blocks the slots, so the probe runs only next to live links. It re-requests on SESSION_IDLE, and the service reloads it if its cycle counter stalls.
 

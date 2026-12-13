@@ -1,5 +1,6 @@
 #pragma once
 #include "radio.h"
+#include "stock_image.h"
 
 namespace nt {
 
@@ -15,7 +16,7 @@ class WakeRadio {
     RoyLink link;
     const Bond& bond;
     uint16_t nonce;
-    uint32_t keepalive = 0, heard = 0;
+    uint32_t state = 0, keepalive = 0, heard = 0;
     bool started = false;
     std::optional<int> period;
     void start(std::optional<int> cadence);

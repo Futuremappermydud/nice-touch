@@ -36,7 +36,7 @@ PROBE_STATE = 0x2001D900
 # records, private stacks, state at 0x2001D900, FPB remap table at 0x2001DB00, and from
 # 0x2001DB20 to 0x2001E080 the larger private stack of roy/stock_bursts.c.
 PROBE_HEAP = 0x1000
-WAKE_PROBE_HEAP = 0x1400  # roy/stock_probe.cpp: code up to 0x2001E480
+WAKE_PROBE_HEAP = 0x1400  # roy/stock_probe.c: code up to 0x2001E480
 OUR_CLAIMS = (0xB00, PROBE_HEAP, WAKE_PROBE_HEAP)  # 0xB00: before stock_bursts.c needed its own stack
 RESUME_OFFSET = 0x9C
 SWAP_RETURN = 0x2051C  # arch_swap, after PendSV switches back to the thread

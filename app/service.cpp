@@ -353,7 +353,7 @@ class Service {
             const auto count = response.cycles;
             if (cycles != count) {
                 cycles = count;
-                cycles_at = time;
+                cycles_at = now(); // after poll: a first start reads Roy's whole flash
             } else if (time - cycles_at > (period ? 1.5 : 3)) {
                 while (!restarts.empty() && time - restarts.front() >= 60) restarts.pop_front();
                 restarts.push_back(time);
