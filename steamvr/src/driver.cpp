@@ -865,9 +865,15 @@ public:
                 const auto &effect = event.data.hapticVibration;
                 for (Device *device : {&right_, &left_, &stylus_}) {
                     if (!device->active || !device->active->OwnsHaptic(effect)) continue;
+                    // The MX Ink's motor is much stronger than the Touch Plus's: limit its vibrations to 0.25. A
+                    // limit rather than a scale: weak pulses (the SteamVR menu's clicks) keep their strength, and
+                    // strong ones (Gravity Sketch asks for 0.6-0.85) stop buzzing hard.
+                    constexpr float kStylusHapticLimit = 0.25f;
+                    const float amplitude =
+                        device->stylus ? std::min(effect.fAmplitude, kStylusHapticLimit) : effect.fAmplitude;
                     HapticEvent packet{device->active->SerialId(),
                                        Monotonic() - std::max(0.0f, event.eventAgeSeconds),
-                                       effect.fDurationSeconds, effect.fAmplitude};
+                                       effect.fDurationSeconds, amplitude};
                     sendto(haptic_socket_, &packet, sizeof(packet), 0,
                            reinterpret_cast<const sockaddr *>(&haptic_address_), sizeof(haptic_address_));
                     break;
