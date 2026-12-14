@@ -181,7 +181,7 @@ void **FindSlot(const Image &image) {
 }  // namespace
 
 bool ExposureTapInstall() {
-    if (slot) return true;
+    if (slot) return slot != reinterpret_cast<void **>(1);  // 1: gave up
     Image image;
     dl_iterate_phdr(FindImage, &image);
     const uintptr_t base = image.base;
@@ -196,6 +196,12 @@ bool ExposureTapInstall() {
             inside |= (segment.flags & PF_W) && base + kSlotOffset + sizeof(void *) <= segment.start + segment.size &&
                       base + kSlotOffset >= segment.start;
         if (!inside || reinterpret_cast<uintptr_t>(*known) != base + kHandlerOffset) {
+            // The driver can run this while vrserver is still loading driver_cv: the image is mapped but its
+            // vtables aren't relocated yet, so neither the search nor the known offsets match. Seen on the Frame
+            // (tap at 03:04:54.866, "Loaded server driver cv" at .892): a give-up there left Touch Plus tracking
+            // off for the whole session. The caller retries every second; give up only after 30 tries.
+            static int attempts;
+            if (++attempts < 30) return false;
             XrLog("nice_touch: exposure tap: couldn't find driver_cv's exposure handler in this SteamVR build; "
                   "Touch Plus camera tracking is off\n");
             slot = reinterpret_cast<void **>(1);  // do not try again
