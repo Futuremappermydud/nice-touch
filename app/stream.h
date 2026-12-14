@@ -40,6 +40,7 @@ class ControllerStream {
     uint32_t mark_beacons = 0, mark_uplinks = 0;
     LedSettings leds;
     bool ready_sent = false, applied = false, confirmed = false;
+    bool active_sent = false;  // stylus: standby (register 0x06) cleared on this connection
     uint32_t baseline = 0;
     double next_led = 0, retry_led = 0;
     void update_led(int delay, bool changed);

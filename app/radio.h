@@ -2,6 +2,8 @@
 #include "common.h"
 #include "process.h"
 
+#include <map>
+
 namespace nt {
 constexpr uint32_t mailbox = 0x20010000;
 constexpr uint32_t ble_scan = mailbox + 0x4acc;
@@ -42,6 +44,7 @@ struct Input {
     std::optional<int> battery;
     float trigger = 0, grip = 0, stick_x = 0, stick_y = 0;
     void update(uint8_t id, const Bytes& frame, size_t at);
+    void update_stylus(const Bytes& report);  // MX Ink notification id 20
 };
 struct RawImu {
     double received;
@@ -64,12 +67,18 @@ class Host {
     int spi_failures = 0, timestamp_shift = 0;
     uint16_t nonce;
     double next_keepalive = 0;
+    double next_accept = 0;
     Bytes spi_read();
     void accept(uint32_t slot);
 public:
     RoyLink& link;
     Bond bond;
     Input input;
+    bool stylus = false;   // MX Ink: decode notification id 20 for input
+    // Controllers on this Pulsar network that asked to connect, including ones this session doesn't
+    // host (e.g. the stylus while the right Touch Plus holds the slot): id -> last time heard.
+    std::map<uint64_t, double> heard;
+    std::map<uint64_t, int> knocks;  // distinct knocks (≥ 1 s apart) per id this session
     RadioStats stats;
     std::unique_ptr<Host> second;
     explicit Host(RoyLink& link, Bond bond, const std::optional<Bond>& secondary = {});
