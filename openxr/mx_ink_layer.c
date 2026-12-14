@@ -45,6 +45,7 @@
 #define LAYER_NAME "XR_APILAYER_NICETOUCH_mx_ink"
 #define MX_INK_EXTENSION "XR_LOGITECH_mx_ink_stylus_interaction"
 #define EXPORT __attribute__((visibility("default")))
+#define COUNT(a) (sizeof(a) / sizeof(*(a)))
 
 static const char *const MX_INK_PROFILE = "/interaction_profiles/logitech/mx_ink_stylus_logitech";
 static const char *const TOUCH_PROFILE = "/interaction_profiles/oculus/touch_controller";
@@ -88,7 +89,16 @@ static PFN_xrLocateSpaces next_locate_spaces_khr;  // XR_KHR_locate_spaces (same
 // a text file "pitch yaw roll x y z" (degrees; metres in the pose's own frame), re-read every 0.5 s:
 //   Android: /sdcard/Android/data/<package>/files/nicetouch-mxink-pose.txt
 //   Linux:   /tmp/nicetouch-mxink-pose.txt
-// No file: no correction. Applied to the app's action spaces for the stylus grip and aim poses (not the tip pose).
+// No file: the app's built-in default below, if any, else no correction. Applied to the app's right-hand action
+// spaces for the stylus grip and aim poses (not the tip pose).
+
+// Built-in corrections, tuned on the Frame (a correction file still overrides them).
+static const struct {
+    const char *package;
+    float pitch, yaw, roll, x, y, z;
+} DEFAULT_CORRECTIONS[] = {
+    {"com.gravitysketch.gravitysketch", 60, 0, 0, 0, -0.030f, 0.094f},  // Quest build, 2026-12
+};
 
 #define MAX_POSE_ACTIONS 16
 #define MAX_POSE_SPACES 64
@@ -100,6 +110,7 @@ static XrPosef correction = {{0, 0, 0, 1}, {0, 0, 0}};
 static int has_correction;
 static double next_correction_read;
 static char correction_path[256];
+static char app_package[128];  // Android package name, from /proc/self/cmdline
 
 static double monotonic(void) {
     struct timespec t;
@@ -128,16 +139,16 @@ static XrQuaternionf axis_angle(float x, float y, float z, float degrees) {
 
 static void correction_file(void) {
 #ifdef __ANDROID__
-    char package[128] = "";
     FILE *f = fopen("/proc/self/cmdline", "r");
     if (f) {
-        size_t n = fread(package, 1, sizeof(package) - 1, f);
-        package[n] = 0;
-        char *colon = strchr(package, ':');  // "pkg:process"
+        size_t n = fread(app_package, 1, sizeof(app_package) - 1, f);
+        app_package[n] = 0;
+        char *colon = strchr(app_package, ':');  // "pkg:process"
         if (colon) *colon = 0;
         fclose(f);
     }
-    snprintf(correction_path, sizeof(correction_path), "/sdcard/Android/data/%s/files/nicetouch-mxink-pose.txt", package);
+    snprintf(correction_path, sizeof(correction_path), "/sdcard/Android/data/%s/files/nicetouch-mxink-pose.txt",
+             app_package);
 #else
     snprintf(correction_path, sizeof(correction_path), "/tmp/nicetouch-mxink-pose.txt");
 #endif
@@ -154,10 +165,20 @@ static void read_correction(void) {
     FILE *f = fopen(correction_path, "r");
     int found = f && fscanf(f, "%f %f %f %f %f %f", &pitch, &yaw, &roll, &x, &y, &z) >= 1;
     if (f) fclose(f);
+    const char *source = "file";
+    for (size_t i = 0; !found && i < COUNT(DEFAULT_CORRECTIONS); ++i)
+        if (!strcmp(app_package, DEFAULT_CORRECTIONS[i].package)) {
+            pitch = DEFAULT_CORRECTIONS[i].pitch, yaw = DEFAULT_CORRECTIONS[i].yaw, roll = DEFAULT_CORRECTIONS[i].roll;
+            x = DEFAULT_CORRECTIONS[i].x, y = DEFAULT_CORRECTIONS[i].y, z = DEFAULT_CORRECTIONS[i].z;
+            found = 1;
+            source = "built-in";
+        }
     XrPosef c = {quat_mul(quat_mul(axis_angle(0, 1, 0, yaw), axis_angle(1, 0, 0, pitch)), axis_angle(0, 0, 1, roll)),
                  {x, y, z}};
     if (found != has_correction || memcmp(&c, &correction, sizeof(c))) {
-        if (found) LOG("stylus pose correction: pitch %.1f yaw %.1f roll %.1f, offset %.3f %.3f %.3f", pitch, yaw, roll, x, y, z);
+        if (found)
+            LOG("stylus pose correction (%s): pitch %.1f yaw %.1f roll %.1f, offset %.3f %.3f %.3f", source, pitch, yaw,
+                roll, x, y, z);
         else LOG("stylus pose correction: none");
     }
     has_correction = found;
@@ -196,7 +217,6 @@ static const char *const MX_INK_RIGHT[][2] = {
     {"input/cluster_back_logitech/click", "input/b/click"},
     {"input/system/click", "input/system/click"},
 };
-#define COUNT(a) (sizeof(a) / sizeof(*(a)))
 
 static XrActionSuggestedBinding *stylus_bindings, *app_touch;  // translated stylus bindings; the app's Touch ones
 static uint32_t stylus_count, app_touch_count;
