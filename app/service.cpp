@@ -317,8 +317,13 @@ class Service {
                     return it != host.heard.end() && time - it->second < 2.5;
                 };
                 std::string reason;
-                if (!use_stylus && knocking(stylus->id)) reason = "MX Ink stylus is awake";
-                else if (use_stylus && !streams[0].connected && !knocking(stylus->id) && knocking(bond->id))
+                // Hysteresis: a stylus knock or two can come from one that won't finish connecting
+                // (e.g. after it was dropped from the link), and a stylus that rejoins can take 8-11 s.
+                // Without it the slot flipped every ~4 s, restarting the session and dropping both hands.
+                if (!use_stylus && knocking(stylus->id) && host.knocks[stylus->id] >= 2)
+                    reason = "MX Ink stylus is awake";
+                else if (use_stylus && time - started >= 12 && !streams[0].connected && !knocking(stylus->id)
+                         && knocking(bond->id))
                     reason = "MX Ink stylus is asleep";
                 if (!reason.empty()) {
                     stylus_primary = !use_stylus;
@@ -328,6 +333,21 @@ class Service {
             }
             if (!tick(time).quest || pair_requested) {
                 log("handing Roy to " + (pair_requested ? std::string("pairing") : "the Frame controllers: " + modes.reason));
+                // An awake MX Ink knocks every ~2 s whether it's held or not, so while it stays awake the
+                // wake probe can't tell it from a pick-up. Put it in standby (register 0x06 = 1: dark, no
+                // data) and then drop it from the link (0x05), so a stylus that's put down goes silent. It
+                // still wakes on motion or a button. Wait for Roy to send each before Roy is reset.
+                if (use_stylus && !pair_requested && streams[0].connected) {
+                    bool sent = true;
+                    for (const auto& [reg, data] : {std::pair<uint8_t, Bytes>{0x06, {1}}, {0x05, {}}}) {
+                        host.send_register(reg, data);
+                        const double deadline = now() + .5;
+                        while (host.downlink_busy() && now() < deadline) sleep(.005);
+                        sent = sent && !host.downlink_busy();
+                        if (reg == 0x06) sleep(1);  // as tested: let standby settle before dropping the link
+                    }
+                    log(sent ? "put the MX Ink stylus to sleep" : "could not put the MX Ink stylus to sleep");
+                }
                 return;
             }
             receive_haptics();

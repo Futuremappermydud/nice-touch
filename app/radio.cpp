@@ -281,6 +281,7 @@ void Host::accept(uint32_t ring_slot) {
     }
     if (!plain || plain->size() < 25 || (*plain)[0] != 0 || ((*plain)[1] & 7) != 1) return;
     const auto id = read<uint64_t>(*plain, 2);
+    if (const auto it = heard.find(id); it == heard.end() || now() - it->second >= 1) ++knocks[id];
     heard[id] = now();
     const uint8_t endpoint = second && second->bond.id == id ? 3 : 1;
     // Only this session's endpoints. Other bonded devices share the network key (the stylus does),

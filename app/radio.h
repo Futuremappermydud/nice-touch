@@ -78,6 +78,7 @@ public:
     // Controllers on this Pulsar network that asked to connect, including ones this session doesn't
     // host (e.g. the stylus while the right Touch Plus holds the slot): id -> last time heard.
     std::map<uint64_t, double> heard;
+    std::map<uint64_t, int> knocks;  // distinct knocks (≥ 1 s apart) per id this session
     RadioStats stats;
     std::unique_ptr<Host> second;
     explicit Host(RoyLink& link, Bond bond, const std::optional<Bond>& secondary = {});
