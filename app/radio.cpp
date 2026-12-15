@@ -13,6 +13,8 @@ constexpr uint32_t secondary_offset = 0x5000;
 constexpr uint32_t frames = mailbox + 0x3740, ring = mailbox + 0x80;
 constexpr uint32_t downlink = mailbox + 0x4284;
 constexpr size_t frame_size = 104, frame_count = 8, imu_entry = 24, spi_tail = 32;
+constexpr uint32_t notifications = mailbox + 0x2480, controller_text = mailbox + 0x3a80;
+constexpr size_t notification_count = 48, notification_size = 36, text_chunks = 512;
 constexpr size_t spi_padding = 256, spi_header = 8;
 
 sockaddr_in local_address(uint16_t port) {
@@ -361,8 +363,34 @@ void Host::send_register(uint8_t reg, const Bytes& data, uint32_t repeat) {
 }
 bool Host::downlink_busy() { return link.word(downlink + 4) != 0; }
 std::pair<uint32_t, Bytes> Host::notification(uint8_t id) {
-    const auto data = link.bytes(mailbox + offset + 0x2480 + id * 36, 36);
+    const auto data = link.bytes(notifications + offset + id * notification_size, notification_size);
     return {read<uint32_t>(data), Bytes(data.begin() + 12, data.begin() + 12 + std::min<int>(data[8], 24))};
+}
+std::string Host::message_summary() {
+    const auto data = link.bytes(notifications + offset, notification_count * notification_size);
+    std::string result;
+    for (size_t id = 0; id < notification_count; ++id) {
+        const auto at = data.begin() + id * notification_size;
+        const auto count = read<uint32_t>(data, id * notification_size);
+        if (!count) continue;
+        const int size = at[8];
+        result += (result.empty() ? "" : ", ") + std::to_string(id) + ":" + std::to_string(size) + " x " + std::to_string(count)
+            + " = " + hex(Bytes(at + 12, at + 12 + std::min(size, 24)));
+    }
+    return result.empty() ? "none" : result;
+}
+// The newest text the controller firmware logged: a ring of chunks, each a header byte and three characters.
+std::string Host::controller_log() {
+    const auto data = link.bytes(controller_text + offset, 4 + text_chunks * 4);
+    const auto count = read<uint32_t>(data);
+    std::string result;
+    for (uint32_t i = count - std::min<uint32_t>(count, text_chunks); i != count; ++i) {
+        for (size_t k = 1; k < 4; ++k) {
+            const char c = data[4 + (i % text_chunks) * 4 + k];
+            if (c == '\n' || (c >= ' ' && c <= '~')) result += c;
+        }
+    }
+    return result;
 }
 void Host::adjust(int microseconds) {
     timestamp_shift = microseconds;

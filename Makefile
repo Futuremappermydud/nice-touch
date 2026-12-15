@@ -51,8 +51,11 @@ $(BUILD)/test-update: tests/update.cpp app/update.h | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -UNDEBUG -o $@ $<
 $(BUILD)/test-stock-image: tests/stock_image.cpp app/stock_image.h app/common.h | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -UNDEBUG -o $@ $<
+$(BUILD)/test-issue4: tests/issue4.cpp app/cadence.h steamvr/src/shared_state.h | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -UNDEBUG -o $@ $<
 # Valve's Roy images aren't in the repository: they are checked when quest-extract/ has them.
-check: $(BUILD)/test-modes $(BUILD)/test-update $(BUILD)/test-stock-image
+check: $(BUILD)/test-modes $(BUILD)/test-update $(BUILD)/test-stock-image $(BUILD)/test-issue4
 	./$(BUILD)/test-modes
 	./$(BUILD)/test-update
+	./$(BUILD)/test-issue4
 	./$(BUILD)/test-stock-image $(wildcard quest-extract/frame/roy_dongle_fw*.bin quest-extract/frame/*/roy_dongle_fw*.bin quest-extract/frame/*/roy_dongle_fw*.hex)

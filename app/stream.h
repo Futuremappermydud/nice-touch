@@ -42,7 +42,10 @@ class ControllerStream {
     bool ready_sent = false, applied = false, confirmed = false;
     uint32_t baseline = 0;
     double next_led = 0, retry_led = 0;
-    void update_led(int delay, bool changed);
+    void update_led(int period, int delay, bool changed);
+    uint32_t imu_seen = 0;
+    double imu_mark = 0, next_imu_report = 0;
+    void check_imu(double time, bool changed);
     bool haptics_enabled = false;
     struct Effect { double issued, duration; uint8_t level; };
     std::optional<Effect> pending;
@@ -55,7 +58,7 @@ public:
     std::optional<double> quality;
     double buffered_until = 0;
     ControllerStream(Host& host, Publisher& publisher, LedSettings leds, std::string side);
-    void update(const Frame& frame, int delay);
+    void update(const Frame& frame, int period, int delay);
     void vibrate(double issued, double duration, double level);
     bool haptics(double time);
 };

@@ -45,7 +45,6 @@ namespace nice_touch {
 namespace {
 
 constexpr const char *kSection = "driver_nice_touch";
-constexpr double kStaleSeconds = 0.5;      // treat the controller as gone after this
 constexpr double kServiceDeadSeconds = 3.0;
 constexpr double kXrPoseMaxAge = 0.1;
 // Quest 3's Touch Plus predictor rejects queries further than this past the sample.
@@ -366,8 +365,8 @@ public:
     void Update(const SharedState *state, double now, bool trigger_down,
                 bool either_trigger_down, bool trigger_pressed) {
         if (object_id_ == k_unTrackedDeviceIndexInvalid) return;
-        bool connected = state && (state->flags & kConnected) && now - state->sample_time < kStaleSeconds;
-        bool oriented = connected && (state->flags & kOrientationValid);
+        bool connected = state && LinkLive(*state, now);
+        bool oriented = connected && ImuLive(*state, now) && (state->flags & kOrientationValid);
 
         DriverPose_t pose{};
         pose.qWorldFromDriverRotation.w = 1;
@@ -484,7 +483,7 @@ public:
             UpdateSystemShortcuts(state->buttons & kButtonSystem, either_trigger_down, trigger_pressed, now);
         } else if (had_input_) {
             SharedState released{};
-            released.sample_time = now;
+            released.heartbeat = now;
             UpdateInput(released, now, false);
             menu_used_trigger_ = false;
             dashboard_until_ = 0;
@@ -528,7 +527,7 @@ private:
         }
         if (state.imu_written) {
             PushImuRing(state);
-        } else if (state.imu_timestamp != last_imu_timestamp_) {
+        } else if (state.imu_timestamp && state.imu_timestamp != last_imu_timestamp_) {
             // A service without the IMU ring: only the newest sample.
             last_imu_timestamp_ = state.imu_timestamp;
             feed_.PushImu(state.sample_time + MonotonicToRaw(), state.accel, state.gyro);
@@ -662,7 +661,7 @@ private:
 
     void UpdateInput(const SharedState &state, double now, bool trigger_down) {
         IVRDriverInput *input = VRDriverInput();
-        double time_offset = state.sample_time - now;
+        double time_offset = InputTime(state, now) - now;
         bool system = state.buttons & kButtonSystem;
         input->UpdateBooleanComponent(a_click_, state.buttons & kButtonA, time_offset);
         input->UpdateBooleanComponent(a_touch_, (state.touches & kTouchA) || (state.buttons & kButtonA), time_offset);
@@ -856,8 +855,7 @@ private:
     };
 
     bool ReadConnectedState(Device &device, bool right, double now, SharedState &state) {
-        bool connected = device.reader->Read(&state) && (state.hand != 0) == right &&
-                         (state.flags & kConnected) && now - state.sample_time < kStaleSeconds;
+        bool connected = device.reader->Read(&state) && (state.hand != 0) == right && LinkLive(state, now);
         device.trigger_down = connected && state.trigger > (device.trigger_down ? 0.7f : 0.85f);
         return connected;
     }

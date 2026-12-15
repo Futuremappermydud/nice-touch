@@ -280,7 +280,7 @@ class Service {
             phase.step();
             const bool accept = phase.ready();
             for (auto& stream : streams)
-                if (auto frame = stream.host.poll(accept)) stream.update(*frame, phase.delay);
+                if (auto frame = stream.host.poll(accept)) stream.update(*frame, phase.period, phase.delay);
             if (!targets.empty() && time >= next_scan) {
                 next_scan = time + .25;
                 const auto stats = link.bytes(ble_scan + 4, 24 * targets.size());

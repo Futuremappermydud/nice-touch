@@ -78,6 +78,8 @@ public:
     void send_register(uint8_t reg, const Bytes& data, uint32_t repeat = 16);
     bool downlink_busy();
     std::pair<uint32_t, Bytes> notification(uint8_t id);
+    std::string message_summary();
+    std::string controller_log();
     void adjust(int microseconds);
     std::string summary() const;
 };

@@ -90,7 +90,7 @@ ControllerStream::ControllerStream(Host& host, Publisher& publisher, LedSettings
     : publisher(publisher), leds(leds), host(host), side(std::move(side)) {
     log(this->side + ": Roy is hosting controller " + host.bond.serial);
 }
-void ControllerStream::update(const Frame& frame, int delay) {
+void ControllerStream::update(const Frame& frame, int period, int delay) {
     const auto& stats = host.stats;
     const bool live = stats.uplinks > 0 && stats.beacons - stats.last_uplink < 100;
     const bool changed = live != connected;
@@ -102,7 +102,8 @@ void ControllerStream::update(const Frame& frame, int delay) {
         amplitude = 0;
         play_until = buffered_until = 0;
     }
-    update_led(delay, changed);
+    update_led(period, delay, changed);
+    check_imu(frame.received, changed);
     if (frame.received - mark_time >= 2) {
         const auto beacons = stats.beacons - mark_beacons;
         if (beacons && mark_beacons) quality = std::clamp(double(stats.uplinks - mark_uplinks) / beacons, 0.0, 1.0);
@@ -148,12 +149,28 @@ void ControllerStream::update(const Frame& frame, int delay) {
     const auto sample_time = samples.empty() ? clock.convert(frame.timestamp, frame.received) : clock.peek(frame.timestamp);
     publisher.publish(host, frame, connected, sample_time, samples);
 }
-void ControllerStream::update_led(int delay, bool changed) {
+// A connected controller normally sends an IMU sample every 2 ms. When none arrive, log what does.
+void ControllerStream::check_imu(double time, bool changed) {
+    if (changed || host.stats.imu != imu_seen) {
+        imu_seen = host.stats.imu;
+        imu_mark = time;
+        next_imu_report = time + 5;
+        return;
+    }
+    if (!connected || time < next_imu_report) return;
+    next_imu_report = time + 60;
+    log(side + ": no IMU samples for " + std::to_string(int(time - imu_mark)) + " s. Messages (id:bytes x count = latest): "
+        + host.message_summary());
+    const auto text = host.controller_log();
+    if (!text.empty()) log(side + ": controller log:\n" + text);
+}
+void ControllerStream::update_led(int period, int delay, bool changed) {
     const double time = now();
-    if (delay != leds.delay || changed) {
+    if (period != leds.period || delay != leds.delay || changed) {
         if (changed) ready_sent = false;
         applied = confirmed = false;
         next_led = retry_led = 0;
+        leds.period = period;
         leds.delay = delay;
         if (connected) baseline = host.notification(11).first;
     }

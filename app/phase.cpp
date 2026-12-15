@@ -1,4 +1,5 @@
 #include "phase.h"
+#include "cadence.h"
 
 #include <linux/gpio.h>
 #include <sys/ioctl.h>
@@ -6,7 +7,7 @@
 
 namespace nt {
 namespace {
-constexpr int camera_period = 33333;
+constexpr int default_period = 33333;
 double raw_time() {
     timespec time{};
     check(clock_gettime(CLOCK_MONOTONIC_RAW, &time), "read raw clock");
@@ -19,7 +20,8 @@ double centered(double value, double period, double half) {
 }
 }
 PhaseLock::PhaseLock(Host& host, int period, int delay)
-    : host(host), period(period), base_delay(delay), deadline(raw_time() + .5), delay(delay) {}
+    : host(host), enabled(period == default_period), base_delay(delay), deadline(raw_time() + .5),
+      period(period), delay(delay) {}
 PhaseLock::~PhaseLock() {
     if (gpio.get() >= 0) {
         try { line_set(false); } catch (const std::exception&) {}
@@ -145,27 +147,39 @@ std::optional<nice_touch::ExposureEntry> PhaseLock::latest() {
     if (exposure->magic != nice_touch::kExposureMagic || !count) return {};
     return exposure->entries[(count - 1) % 64];
 }
+void PhaseLock::measure() {
+    const auto count = __atomic_load_n(&exposure->count, __ATOMIC_ACQUIRE);
+    std::vector<double> starts;
+    for (uint64_t i = count - std::min<uint64_t>(count, 16); i < count; ++i) starts.push_back(exposure->entries[i % 64].start);
+    const auto measured = camera_cadence(starts);
+    if (!measured || (cadence && std::abs(*measured - *cadence) < 20e-6)) return;
+    cadence = measured;
+    period = led_period(*cadence);
+    log("controller cameras run every " + std::to_string(period) + " µs");
+}
 bool PhaseLock::ready() {
-    if (period != camera_period || released) return true;
+    if (!enabled || released) return true;
     const double time = raw_time();
     const auto entry = latest();
     released = locked || time >= deadline || !entry || time - entry->received > 1;
     return released;
 }
 void PhaseLock::step() {
-    if (period != camera_period) return;
+    if (!enabled) return;
     sync(raw_time());
     const double time = raw_time();
     if (time < next_update || pending) return;
     next_update = time + .1;
     const auto entry = latest();
-    if (!fit || time - samples.back()[0] > 1 || !entry || time < entry->received || time - entry->received > 1) {
+    const bool exposing = entry && time >= entry->received && time - entry->received <= 1;
+    if (exposing) measure();
+    if (!fit || time - samples.back()[0] > 1 || !exposing || !cadence) {
         if (locked) log("LED phase lock lost (no exposure times or clock fit)");
         locked = false;
         return;
     }
     double center = (entry->start + entry->end) / 2;
-    center += std::ceil((time - center) * 30) / 30;
+    center += std::ceil((time - center) / *cadence) * *cadence;
     const auto [t, b, rate] = *fit;
     const double beacon = b + rate * (center - t);
     double trim = 0;
