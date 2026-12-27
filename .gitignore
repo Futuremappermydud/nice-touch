@@ -8,4 +8,5 @@ steamvr/nice_touch/resources/input/vrcompositor_bindings_touch_plus.json
 /build/
 /.build-include/
 /VERSION
-steamvr/nice_touch/resources/rendermodels/
+steamvr/nice_touch/resources/rendermodels/*
+!steamvr/nice_touch/resources/rendermodels/mx_ink/

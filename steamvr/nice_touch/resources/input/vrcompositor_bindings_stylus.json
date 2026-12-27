@@ -1,0 +1,103 @@
+{
+  "action_manifest_version": 0,
+  "alias_info": {},
+  "app_key": "openvr.component.vrcompositor",
+  "bindings": {
+    "/actions/lasermouse": {
+      "haptics": [
+        {
+          "output": "/actions/lasermouse/out/haptic",
+          "path": "/user/hand/right/output/haptic"
+        }
+      ],
+      "poses": [
+        {
+          "output": "/actions/lasermouse/in/Pointer",
+          "path": "/user/hand/right/pose/tip"
+        }
+      ],
+      "sources": [
+        {
+          "inputs": {
+            "click": {
+              "output": "/actions/lasermouse/in/leftclick"
+            }
+          },
+          "mode": "button",
+          "path": "/user/hand/right/input/a"
+        },
+        {
+          "inputs": {
+            "click": {
+              "output": "/actions/lasermouse/in/leftclick"
+            }
+          },
+          "mode": "button",
+          "path": "/user/hand/right/input/trigger",
+          "parameters": {
+            "click_activate_threshold": "0.65",
+            "click_deactivate_threshold": "0.6"
+          }
+        },
+        {
+          "inputs": {
+            "click": {
+              "output": "/actions/lasermouse/in/back"
+            }
+          },
+          "mode": "button",
+          "path": "/user/hand/right/input/b"
+        },
+        {
+          "inputs": {
+            "click": {
+              "output": "/actions/lasermouse/in/middleclick"
+            }
+          },
+          "mode": "button",
+          "path": "/user/hand/right/input/grip",
+          "parameters": {
+            "click_activate_threshold": "0.65",
+            "click_deactivate_threshold": "0.6"
+          }
+        }
+      ]
+    },
+    "/actions/lasermouse_secondary": {
+      "sources": [
+        {
+          "inputs": {
+            "click": {
+              "output": "/actions/lasermouse_secondary/in/switchlaserhand"
+            }
+          },
+          "mode": "button",
+          "path": "/user/hand/right/input/a",
+          "parameters": {
+            "haptic_amplitude": "0"
+          }
+        }
+      ]
+    },
+    "/actions/system": {
+      "chords": [],
+      "sources": [
+        {
+          "inputs": {
+            "click": {
+              "output": "/actions/system/in/ToggleDashboard"
+            }
+          },
+          "mode": "button",
+          "path": "/user/hand/right/input/system"
+        }
+      ]
+    }
+  },
+  "category": "steamvr_input",
+  "controller_type": "nice_touch_stylus",
+  "description": "A clicks in the dashboard and overlays, so the tip needn't be pushed in",
+  "name": "MX Ink Dashboard",
+  "options": {},
+  "simulated_actions": []
+}

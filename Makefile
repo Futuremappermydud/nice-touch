@@ -1,6 +1,11 @@
 CXX ?= c++
 CLANGXX ?= clang++
 CLANG ?= clang
+CC ?= cc
+# The MX Ink OpenXR layer also builds for Lepton's Android containers: make android-layer ANDROID_NDK=<ndk dir>
+ANDROID_NDK ?=
+ANDROID_CC = $(ANDROID_NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android30-clang
+LAYER_FLAGS := -std=c11 -O2 -fPIC -shared -fvisibility=hidden -Wall -Wextra -Werror -Ithird_party/openxr/include
 CXXFLAGS ?= -O2 -g
 CXXFLAGS += -std=c++17 -Wall -Wextra -Werror -pthread
 # A checkout can carry development headers when the host's system image is read-only.
@@ -14,9 +19,9 @@ HEADERS := $(wildcard app/*.h) steamvr/src/shared_state.h steamvr/src/exposure_t
 FIRMWARE := --target=arm-none-eabi -mcpu=cortex-m4 -mthumb -ffreestanding -fno-builtin -fno-exceptions -fno-rtti -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -nostdlib -fuse-ld=lld
 HOST_FLAGS := $(FIRMWARE) -mfloat-abi=hard -mfpu=fpv4-sp-d16 -fno-math-errno -O2 -Wl,-T,roy/host.ld
 
-.PHONY: all app driver clean check
+.PHONY: all app driver clean check android-layer
 all: app driver
-app: $(addprefix $(BUILD)/,nice-touch nice-touch-service nice-touch-ctl nice-touch-vr nice-touch-pair nice-touch-bindings host.elf host-spi.elf listen.elf stock-wake.elf)
+app: $(addprefix $(BUILD)/,nice-touch nice-touch-service nice-touch-ctl nice-touch-vr nice-touch-pair nice-touch-bindings host.elf host-spi.elf listen.elf stock-wake.elf libXrApiLayer_nicetouch_mx_ink.so)
 driver:
 	$(MAKE) -C steamvr
 $(BUILD):
@@ -41,6 +46,13 @@ $(BUILD)/listen.elf: roy/listen.cpp roy/listen.ld Makefile | $(BUILD)
 	$(CLANGXX) $(FIRMWARE) -Oz -Wl,-T,roy/listen.ld $< -o $@
 $(BUILD)/stock-wake.elf: roy/stock_probe.c roy/stock_probe.ld Makefile | $(BUILD)
 	$(CLANG) $(FIRMWARE) -std=c11 -Os -fropi -Wl,-T,roy/stock_probe.ld $< -o $@
+$(BUILD)/libXrApiLayer_nicetouch_mx_ink.so: openxr/mx_ink_layer.c Makefile | $(BUILD)
+	$(CC) $(LAYER_FLAGS) -o $@ $< -pthread -lm
+android-layer: $(BUILD)/android/libXrApiLayer_nicetouch_mx_ink.so
+$(BUILD)/android/libXrApiLayer_nicetouch_mx_ink.so: openxr/mx_ink_layer.c Makefile
+	@test -n "$(ANDROID_NDK)" || { echo "set ANDROID_NDK to an Android NDK directory" >&2; exit 1; }
+	mkdir -p $(dir $@)
+	$(ANDROID_CC) $(LAYER_FLAGS) -Wl,-z,max-page-size=16384 -o $@ $< -llog -lm
 clean:
 	rm -rf $(BUILD)
 	$(MAKE) -C steamvr clean

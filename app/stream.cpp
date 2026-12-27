@@ -119,6 +119,7 @@ void ControllerStream::update(const Frame& frame, int delay) {
         record.time = clock.convert(timestamp, raw.received);
         record.timestamp = timestamp;
         constexpr double accel = gravity / 1000;
+        // 8.192 counts per deg/s for both the Touch Plus and the MX Ink (measured against gravity).
         constexpr double gyro = 3.14159265358979323846 / (180 * 8.192);
         constexpr size_t axes[] = {0, 2, 1};
         for (size_t i = 0; i < 3; ++i) {
@@ -146,12 +147,18 @@ void ControllerStream::update(const Frame& frame, int delay) {
         }
     }
     const auto sample_time = samples.empty() ? clock.convert(frame.timestamp, frame.received) : clock.peek(frame.timestamp);
+    if (host.stylus) {
+        // The stylus input (notification id 20) isn't in the controller frame.input; read it from
+        // Roy's generic notification store and decode it into host.input before publishing.
+        const auto [n, report] = host.notification(20);
+        if (n && report.size() >= 5) host.input.update_stylus(report);
+    }
     publisher.publish(host, frame, connected, sample_time, samples);
 }
 void ControllerStream::update_led(int delay, bool changed) {
     const double time = now();
     if (delay != leds.delay || changed) {
-        if (changed) ready_sent = false;
+        if (changed) ready_sent = active_sent = false;
         applied = confirmed = false;
         next_led = retry_led = 0;
         leds.delay = delay;
@@ -161,6 +168,13 @@ void ControllerStream::update_led(int delay, bool changed) {
     next_led = time + (confirmed ? 1 : .2);
     if (!ready_sent) {
         if (!host.downlink_busy()) {
+            if (host.stylus && !active_sent) {
+                // The service puts the stylus in standby (0x06 = 1) when it hands Roy to the Frame
+                // controllers, and standby outlives the link: the stylus rejoins with its IR LEDs off.
+                host.send_register(0x06, {0});
+                active_sent = true;
+                return;
+            }
             host.send_register(9, {0});
             ready_sent = true;
         }
