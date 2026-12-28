@@ -14,6 +14,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#include "imu_format.h"
+
 #define MMIO(base, offset) (*(volatile uint32_t *)((base) + (offset)))
 #define CLOCK(offset) MMIO(0x40000000u, offset)
 #define RADIO(offset) MMIO(0x40001000u, offset)
@@ -42,9 +44,7 @@
 #define RING_PACKET 136
 #define NOTIFICATIONS 48
 #define NOTIFICATION_DATA 24
-#define IMU_ID 1
 #define IMU_ENTRIES 128
-#define IMU_SAMPLE 18
 #define FRAMES 8
 #define LOG_ID 26
 #define LOG_CHUNK 4
@@ -193,6 +193,12 @@ struct mailbox {
 };
 static_assert(offsetof(struct mailbox, rx_timestamps) == 0x4858, "RX timestamp ring layout");
 
+// The native packet test runs publish(), fusion_update() and write_frame() unchanged,
+// without the Cortex-M entry point or memory-mapped radio peripherals.
+#ifdef ROY_PACKET_TEST
+static volatile struct mailbox mailbox, secondary;
+static volatile uint8_t plain_packet[RING_PACKET + 4];
+#else
 __attribute__((section(".mailbox")))
 static volatile struct mailbox mailbox;
 /* Same layout for the second endpoint. Beacon control and the RX ring stay in mailbox. */
@@ -609,6 +615,8 @@ static int decrypt_uplink(const volatile struct mailbox *endpoint) {
     return CCM(0x104) && !CCM(0x108) && CCM(0x400);
 }
 
+#endif  // ROY_PACKET_TEST
+
 /* Complementary (Mahony) filter; see tracking/imu_fusion.py for the derivation of the constants. */
 #define GYRO_SCALE (3.14159265f / 180.0f / 8.192f) /* rad/s per count */
 #define ACCEL_SCALE (1.0f / 1000.0f)              /* g per count */
@@ -628,6 +636,7 @@ struct fusion {
     float still_for;
     float elapsed;
     uint32_t last_timestamp;
+    uint32_t last_beacon; /* beacon interval that carried the newest sample */
     uint8_t initialized;
     uint8_t has_timestamp;
 };
@@ -827,21 +836,30 @@ static void publish(volatile struct mailbox *endpoint, struct fusion *fusion, ui
             }
             endpoint->log_count = index + 1;
         }
-        if (id == IMU_ID && chunk == IMU_SAMPLE) {
+        int short_imu = id == IMU_SHORT_ID && chunk == IMU_SHORT_SAMPLE;
+        if (short_imu || (id == IMU_ID && chunk == IMU_SAMPLE)) {
+            uint8_t expanded[IMU_SAMPLE];
+            const volatile uint8_t *data = payload + offset;
+            if (short_imu) {
+                imu_expand(data, fusion->has_timestamp, fusion->last_timestamp, beacon - fusion->last_beacon, expanded);
+                data = expanded;
+            }
+            fusion->last_beacon = beacon;
             uint32_t index = endpoint->imu_count;
             volatile struct imu_entry *sample = &endpoint->imu[index % IMU_ENTRIES];
             sample->seq = 0;
             for (unsigned i = 0; i < IMU_SAMPLE; ++i) {
-                sample->data[i] = payload[offset + i];
+                sample->data[i] = data[i];
             }
             sample->seq = index + 1;
             endpoint->imu_count = index + 1;
-            fusion_update(fusion, payload + offset);
+            fusion_update(fusion, data);
         }
         offset += chunk;
     }
 }
 
+#ifndef ROY_PACKET_TEST
 /* POLL latency, radio shutdown and software overhead make these approximate.
  * Nordic 2 Mbit without whitening: preamble (2), address (5), S0/LEN (2), CRC (3). */
 static void observe_rx(uint32_t address, uint32_t start, uint32_t end) {
@@ -1067,6 +1085,8 @@ void host_run(void) {
         channel = (uint8_t)((channel + hop) % NUM_CHANNELS);
     }
 }
+
+#endif  // ROY_PACKET_TEST
 
 static_assert(__builtin_offsetof(struct mailbox, imu_count) == 0x60, "mailbox layout");
 static_assert(__builtin_offsetof(struct mailbox, sync_seq) == 0x7c, "mailbox layout");

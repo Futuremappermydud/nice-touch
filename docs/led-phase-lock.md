@@ -39,7 +39,7 @@ The gates in Elk, for reference:
 
 ### Keeping the configuration applied
 
-`app/stream.cpp` sends the ready write `0x09` on connection. It checks or writes the configured LED values about 200 ms later, then retries early once in case the first write was lost. It uses notification 11 to confirm the values from `--led-period/--led-ontime/--led-delay` (default `33333/75/-9`) and checks them once a second after confirmation. The controller keeps a written configuration across reconnects and loses it when it resets.
+`app/stream.cpp` sends the ready write `0x09` on connection. It checks or writes the configured LED values about 200 ms later, then retries early once in case the first write was lost. It uses notification 11 to confirm the values from `--led-period/--led-ontime/--led-delay` (default `auto/75/-9`, starting at 33,333 µs and following the measured exposure period) and checks them once a second after confirmation. The controller keeps a written configuration across reconnects and loses it when it resets.
 
 Clock acquisition uses 25 ms strobes until the first fit and 100 ms strobes thereafter. When the cameras are already streaming, the service gives the first fit up to 500 ms before accepting a controller. Roy can set phase directly before its first accept. After that it slews to protect the controller's time translator. Roy records the on-air beacon timestamp with each received packet so the host can decrypt connection requests during that slew.
 

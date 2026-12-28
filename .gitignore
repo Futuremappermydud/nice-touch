@@ -9,3 +9,16 @@ steamvr/nice_touch/resources/input/vrcompositor_bindings_touch_plus.json
 /.build-include/
 /VERSION
 steamvr/nice_touch/resources/rendermodels/
+
+# Private EVPR recordings, calibration and model-derived data
+evpr-recording*/
+*.pgm
+*.ptl
+*.hxfg
+*.ptl.evpr*.bin
+evpr-hxfg*.bin
+evpr.map*
+camera_calibration.json
+device_config.json
+xrservice.json
+nice-touch-devices.json

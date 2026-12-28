@@ -406,7 +406,11 @@ public:
             else if (truth(item, "connected")) {
                 auto charge = optional<double>(item, "battery");
                 if (quest && charge) *charge /= 100;
-                row.update(item, "Connected", palette, true, false, charge, truth(item, "charging"));
+                std::string text = "Connected";
+                // Major and minor are enough here; nice-touch-ctl and the log have the patch number.
+                if (const auto firmware = optional<std::string>(item, "firmware"))
+                    text += " · v" + firmware->substr(0, firmware->rfind('.'));
+                row.update(item, text.c_str(), palette, true, false, charge, truth(item, "charging"));
             } else if (quest && active) {
                 row.update(item, starting ? "Starting…" : "Press a button to connect", "nt-wait-c", false, true);
             } else if (!quest && truth(item, "advertising")) {

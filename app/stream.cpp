@@ -1,4 +1,5 @@
 #include "stream.h"
+#include "firmware.h"
 
 #include <sys/mman.h>
 #include <zlib.h>
@@ -6,7 +7,7 @@
 namespace nt {
 using namespace nice_touch;
 void LedSettings::validate() const {
-    require(period >= 1000 && period <= 500000, "LED period must be 1000–500000 µs");
+    require(period == 0 || (period >= 1000 && period <= 500000), "LED period must be 0 (auto) or 1000–500000 µs");
     require(ontime >= 0 && ontime <= 75, "LED on-time must be 0–75 µs");
 }
 Publisher::Publisher(const fs::path& path, uint32_t hand, bool shared)
@@ -103,6 +104,7 @@ void ControllerStream::update(const Frame& frame, int period, int delay) {
         play_until = buffered_until = 0;
     }
     update_led(period, delay, changed);
+    update_firmware(frame.received, changed);
     check_imu(frame.received, changed);
     if (frame.received - mark_time >= 2) {
         const auto beacons = stats.beacons - mark_beacons;
@@ -149,6 +151,40 @@ void ControllerStream::update(const Frame& frame, int period, int delay) {
     const auto sample_time = samples.empty() ? clock.convert(frame.timestamp, frame.received) : clock.peek(frame.timestamp);
     publisher.publish(host, frame, connected, sample_time, samples);
 }
+// Reads the controller's firmware version once per connection. It's only for diagnosis, so
+// after a few unanswered requests the controller carries on without one.
+void ControllerStream::update_firmware(double time, bool changed) {
+    constexpr int tries = 5;
+    if (changed) {
+        if (firmware_tries) host.stop_replies();
+        firmware.reset();
+        firmware_tries = 0;
+        next_firmware = time + 1; // the LED config goes first
+    }
+    if (!connected || !ready_sent || firmware || firmware_tries > tries || time < next_firmware) return;
+    if (firmware_tries) {
+        for (const auto& reply : host.replies()) {
+            firmware = firmware_version(reply);
+            if (!firmware) continue;
+            host.stop_replies();
+            log(side + ": controller firmware " + *firmware);
+            return;
+        }
+    }
+    if (firmware_tries == tries) {
+        ++firmware_tries;
+        host.stop_replies();
+        log(side + ": controller didn't report its firmware version");
+        return;
+    }
+    if (host.downlink_busy()) {
+        next_firmware = time + .05;
+        return;
+    }
+    host.read_register(firmware_register);
+    ++firmware_tries;
+    next_firmware = time + .5;
+}
 // A connected controller normally sends an IMU sample every 2 ms. When none arrive, log what does.
 void ControllerStream::check_imu(double time, bool changed) {
     if (changed || host.stats.imu != imu_seen) {
@@ -159,7 +195,7 @@ void ControllerStream::check_imu(double time, bool changed) {
     }
     if (!connected || time < next_imu_report) return;
     next_imu_report = time + 60;
-    log(side + ": no IMU samples for " + std::to_string(int(time - imu_mark)) + " s. Messages (id:bytes x count = latest): "
+    log(side + ": no IMU samples from firmware " + firmware.value_or("unknown") + " for " + std::to_string(int(time - imu_mark)) + " s. Messages (id:bytes x count = latest): "
         + host.message_summary());
     const auto text = host.controller_log();
     if (!text.empty()) log(side + ": controller log:\n" + text);

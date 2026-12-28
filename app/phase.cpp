@@ -20,8 +20,8 @@ double centered(double value, double period, double half) {
 }
 }
 PhaseLock::PhaseLock(Host& host, int period, int delay)
-    : host(host), enabled(period == default_period), base_delay(delay), deadline(raw_time() + .5),
-      period(period), delay(delay) {}
+    : host(host), enabled(period == 0), base_delay(delay), deadline(raw_time() + .5),
+      period(period ? period : default_period), delay(delay) {}
 PhaseLock::~PhaseLock() {
     if (gpio.get() >= 0) {
         try { line_set(false); } catch (const std::exception&) {}

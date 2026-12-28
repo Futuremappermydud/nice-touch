@@ -25,7 +25,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential clang lld pkg-config libgtk-4-dev nlohmann-json3-dev \
-            libssl-dev zlib1g-dev
+            libssl-dev zlib1g-dev python3-numpy e2fsprogs
 
       - name: Fetch OpenVR headers
         run: |
@@ -38,8 +38,10 @@ jobs:
       - name: Build and check
         run: |
           make -j"$(nproc)" OPENVR_INCLUDE="$RUNNER_TEMP/openvr" all check
+          /usr/bin/python3 -m unittest discover -s tests -p "test_*.py"
           /usr/bin/python3 -m compileall -q pulsar roy tracking quest
           bash -n install.sh
+          bash -n uninstall.sh
           bash -n roy/capture.sh
           bash -n steamvr/install.sh
           bash -n steamvr/uninstall.sh
@@ -56,20 +58,27 @@ jobs:
             printf 'dev-%s\n' "${GITHUB_SHA::12}" > VERSION
           fi
           tar -czf "$RUNNER_TEMP/nice-touch-linux-arm64.tar.gz" \
-            VERSION install.sh \
+            VERSION LICENSE install.sh \
             build/{nice-touch,nice-touch-service,nice-touch-ctl,nice-touch-vr,nice-touch-pair,nice-touch-bindings} \
+            build/{evpr-run,evpr-capture} quest/quest_models.py tracking/evpr_replay.py \
             build/{host.elf,host-spi.elf,listen.elf,stock-wake.elf} \
-            steamvr/{install.sh,uninstall.sh,nice-touch.service} \
+            steamvr/{install.sh,uninstall.sh,nice-touch.service,nice-touch-evpr.service} \
             steamvr/nice_touch/{bin/linuxarm64/driver_nice_touch.so,driver.vrdrivermanifest,resources} \
             ui/{nice-touch.desktop.in,nice-touch.png} \
             roy/swd.cfg
+          bash tests/archive.sh "$RUNNER_TEMP/nice-touch-linux-arm64.tar.gz" "$(<VERSION)"
+          if [[ $REF_TYPE == tag && $REF_NAME =~ ^[a-zA-Z0-9._-]+$ && -f docs/releases/$REF_NAME.md ]]; then
+            cp "docs/releases/$REF_NAME.md" "$RUNNER_TEMP/release-notes.md"
+          fi
 
       - name: Save the release archive
         if: github.ref_type == 'tag'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nice-touch-linux-arm64
-          path: ${{ runner.temp }}/nice-touch-linux-arm64.tar.gz
+          path: |
+            ${{ runner.temp }}/nice-touch-linux-arm64.tar.gz
+            ${{ runner.temp }}/release-notes.md
           if-no-files-found: error
           overwrite: true
 
@@ -96,7 +105,10 @@ jobs:
         run: |
           asset=nice-touch-linux-arm64.tar.gz
           if ! gh release view -- "$RELEASE_TAG"; then
-            if gh release create --verify-tag --generate-notes -- "$RELEASE_TAG" "$asset"; then
+            options=(--generate-notes)
+            if [[ -s release-notes.md ]]; then options=(--notes-file release-notes.md); fi
+            if [[ $RELEASE_TAG == *-* ]]; then options+=(--prerelease); fi
+            if gh release create --verify-tag "${options[@]}" -- "$RELEASE_TAG" "$asset"; then
               exit 0
             fi
             # A release may have been published while the tag build was running.

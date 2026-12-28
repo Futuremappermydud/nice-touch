@@ -6,7 +6,7 @@ also the frame the service sends IMU samples in. So `imu` is the identity rotati
 ImuPosition, and `head` is the identity at the model origin.
 
     python3 tracking/make_controller_config.py quest-extract/calibration/controller/right.json \
-        --serial e1355ffc7e3c1122 --role right_hand > steamvr/nice_touch/resources/config/touch_plus_right.json
+        --role right_hand > steamvr/nice_touch/resources/config/touch_plus_right.json
 """
 import argparse
 import json
@@ -23,7 +23,7 @@ def unit(v):
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("calibration", type=Path, help="Quest controller calibration JSON (right.json / left.json)")
-    p.add_argument("--serial", required=True)
+    p.add_argument("--serial", default="@SERIAL@", help="default: fill from the paired controller at runtime")
     p.add_argument("--role", choices=("left_hand", "right_hand"), required=True)
     p.add_argument("--model-number", default=None)
     args = p.parse_args()

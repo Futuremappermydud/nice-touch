@@ -115,7 +115,20 @@ These findings come from static analysis of `libtrackingengines.so` from the sam
 
 ### Controller in camera view, LEDs facing away: image regression
 
-The extended-volume pose regression model (EVPR, `ruby/extended_volume_pose_regression/release`) does not use LED blobs. Its TorchScript source (`ControllerWithAvgPoolInference`) takes image crops from two camera groups, `glacier` and `canyon`, plus the controller's IMU orientation relative to the headset, `R_HmdDevice_Device_input`. It outputs 3D control points on the controller in the headset frame, `points_in_HmdDevice`, with a per-point standard deviation. A Procrustes alignment of the points (`ControlPointAlignment`) gives `T_HmdDevice_Device`. The tracker adds the result as a pose measurement and marks it invalid when its covariance is bad (`EVPR pose measurement has bad covariance`). The exporter's build rule is `hand_detection/scripts/dpe/lib:model_exporter_handbody`.
+The extended-volume pose regression model (EVPR, `ruby/extended_volume_pose_regression/release`) does not use LED blobs. Its TorchScript source (`ControllerWithAvgPoolInference`) takes whole images from two camera groups, `glacier` (2×1×512×640) and `canyon` (2×1×480×640), shrinks them to 160×128, and adds the controller's IMU orientation relative to the headset, `R_HmdDevice_Device_input` (1×2×6). There is no camera calibration input, so it has probably learned the Quest 3's camera layout. It outputs 3D control points on the controller in the headset frame, `points_in_HmdDevice`, with a per-point standard deviation. A Procrustes alignment of the points (`ControlPointAlignment`) gives `T_HmdDevice_Device`. The tracker adds the result as a pose measurement and marks it invalid when its covariance is bad (`EVPR pose measurement has bad covariance`). The exporter's build rule is `hand_detection/scripts/dpe/lib:model_exporter_handbody`.
+
+### Getting the model from your own Quest update
+
+Nice Touch doesn't include Meta's model. [`quest/quest_models.py`](../quest/quest_models.py) copies it out of a Quest 3 OTA update that you supply, as UmeFrame does for hand tracking. It accepts a full update zip, the zip's `payload.bin` or an ODM image, as a file or an HTTP(S) URL:
+
+```bash
+python3 -m quest.quest_models q3_53145330037100520.zip
+python3 -m quest.quest_models 'https://…/q3_53145330037100520.zip'
+```
+
+It decompresses only the blocks of the ODM partition's ext4 filesystem that lead to the model. From a server that accepts range requests it reads about 14 MB of a 1.35 GB update. Otherwise it downloads the whole zip to a temporary file first. Incremental updates and EROFS ODM images aren't supported. It writes `~/.local/state/nice-touch/quest-models/extended_volume_pose_regression/model.ptl` and a `source.json` with the build, the source (a URL without its query) and the SHA-256. A hash not seen before is still copied and is reported as unchecked. Builds `52433670036000520` and `53145330037100520` have the same model, `7c26eb59…`. Keep the output private; it holds Meta's weights.
+
+[Running the model](evpr.md) describes how Nice Touch decodes it and runs it, on the CPU or on the Frame's CDSP through Hexecutor. The optional camera worker supplies position estimates to the driver during optical dropouts. See [setup and validation](evpr.md#trying-extended-volume-tracking-on-the-frame).
 
 ### Controller out of view: motion models
 

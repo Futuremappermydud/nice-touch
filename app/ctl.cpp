@@ -47,6 +47,7 @@ void describe(const Json& status) {
         }
         std::cout << touch.value("id", "") << "  " << (truth(touch, "connected") ? "connected" : "not connected");
         if (const auto battery = optional<int>(touch, "battery")) std::cout << ", battery " << *battery << '%';
+        if (const auto firmware = optional<std::string>(touch, "firmware")) std::cout << ", firmware " << *firmware;
         if (const auto link = optional<double>(touch, "link")) std::cout << ", link " << percentage(*link);
         std::cout << '\n';
     }
@@ -72,13 +73,34 @@ int main(int argc, char** argv) {
         for (int i = 1; i < argc; ++i) {
             const std::string value = argv[i];
             if (value == "--help") {
-                log("Usage: nice-touch-ctl [status [--json] | auto | frame | quest | use frame|quest | pair [cancel|dismiss]]");
+                log("Usage: nice-touch-ctl [status [--json] | auto | frame | quest | use frame|quest | steam-link [on|off] | pair [cancel|dismiss]]");
                 return 0;
             }
             if (value == "--json") json = true;
             else args.push_back(value);
         }
         const auto action = args.empty() ? std::string("status") : args[0];
+        if (action == "steam-link" && args.size() == 1) {
+            const bool requested = fs::exists(state_dir() / "steam-link");
+            std::string profile = "unknown";
+            try {
+                const auto report = read_json("/dev/shm/nice-touch-devices.json");
+                const double age = now() - report.value("time", 0.);
+                if (age >= -.01 && age < 3) profile = report.value("input_profile", "unknown");
+            } catch (const std::exception&) {}
+            if (json) log(Json{{"enabled", requested}, {"input_profile", profile}}.dump());
+            else log(std::string("Steam Link mode ") + (requested ? "on" : "off") + ", active profile " + profile);
+            return 0;
+        }
+        if (action == "steam-link" && args.size() == 2 && (args[1] == "on" || args[1] == "off")) {
+            const auto path = state_dir() / "steam-link";
+            if (args[1] == "on") {
+                fs::create_directories(state_dir());
+                atomic_write(path, "frame_controller\n");
+            } else fs::remove(path);
+            log("Steam Link mode " + args[1] + ". Restart SteamVR to apply the controller profile.");
+            return 0;
+        }
         Json command;
         if (action == "status" && args.size() <= 1) command = {{"cmd", "status"}};
         else if (mode_name(action) && args.size() == 1) command = {{"cmd", "mode"}, {"mode", action}};

@@ -52,6 +52,16 @@ The Nice Touch app shows which pair is in use, whether each hand is connected, a
 
 If the controllers' lights are hidden from the cameras, for example when the controllers touch, tracking falls back to the controllers' motion sensors until the cameras see them again.
 
+### Steam Link and camera tracking
+
+If the PC loses controller tracking or you see two dashboards while streaming, try the experimental [Steam Link mode](docs/steamvr-driver.md#steam-link). Run `~/.local/share/nice-touch/build/nice-touch-ctl steam-link on` and restart SteamVR. Use `off` to restore normal Touch bindings.
+
+### Optional extended-volume tracking (experimental)
+
+When the LEDs face away, the [EVPR worker](docs/evpr.md#trying-extended-volume-tracking-on-the-frame) can use camera images to estimate controller motion. It can also move a hand incorrectly. It stays off unless you enable it.
+
+An upgrade installs the tools and preserves your pairings. To try EVPR, you also need a full Quest 3 update ZIP, your own Quest 3 camera calibration, and access to the Frame’s tracking cameras. Follow the [setup and replay checks](docs/evpr.md#trying-extended-volume-tracking-on-the-frame) before enabling the service. The model is extracted locally and stays in your user state directory across updates.
+
 ## Updating
 
 The Nice Touch app checks for new releases. When one is available, an **Update** button appears in the app's status line. After the update installs, press **Restart SteamVR** to finish.

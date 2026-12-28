@@ -15,6 +15,9 @@ constexpr uint32_t downlink = mailbox + 0x4284;
 constexpr size_t frame_size = 104, frame_count = 8, imu_entry = 24, spi_tail = 32;
 constexpr uint32_t notifications = mailbox + 0x2480, controller_text = mailbox + 0x3a80;
 constexpr size_t notification_count = 48, notification_size = 36, text_chunks = 512;
+// Uplink transport frames: a bitmap of registers not to capture, a count, then the ring.
+constexpr uint32_t reply_ignore = mailbox + 0x42b4, reply_count = mailbox + 0x42d4, reply_ring = mailbox + 0x42d8;
+constexpr size_t reply_entries = 32, reply_entry = 44;
 constexpr size_t spi_padding = 256, spi_header = 8;
 
 sockaddr_in local_address(uint16_t port) {
@@ -345,7 +348,7 @@ std::optional<Frame> Host::poll(bool accept_connections) {
         if (data[71] & (1u << i)) input.update(ids[i], data, offsets[i]);
     return frame;
 }
-void Host::send_register(uint8_t reg, const Bytes& data, uint32_t repeat) {
+void Host::send_register(uint8_t reg, const Bytes& data, uint32_t repeat, bool read_register) {
     require(data.size() <= 32, "register payload too large");
     const fs::path path = "/tmp/nice-touch-downlink-seq";
     unsigned seq = 0;
@@ -353,7 +356,7 @@ void Host::send_register(uint8_t reg, const Bytes& data, uint32_t repeat) {
     atomic_write(path, std::to_string(seq), 0644);
     link.write_words(downlink + 4, {0});
     link.write_words(downlink, {offset ? 8u : 2u, 0, static_cast<uint32_t>(data.size())});
-    Bytes payload{reg, static_cast<uint8_t>(seq), 0, 0};
+    Bytes payload{reg, static_cast<uint8_t>(seq | (read_register ? 0x10 : 0)), 0, 0};
     payload.insert(payload.end(), data.begin(), data.end());
     payload.resize((payload.size() + 3) & ~size_t(3), 0);
     std::vector<uint32_t> words;
@@ -361,6 +364,26 @@ void Host::send_register(uint8_t reg, const Bytes& data, uint32_t repeat) {
     link.write_words(downlink + 12, words);
     link.write_words(downlink + 4, {repeat});
 }
+void Host::read_register(uint8_t reg) {
+    // Every uplink is a transport frame, so without the filter the ring turns over in 64 ms.
+    std::vector<uint32_t> ignore(8, 0xffffffff);
+    ignore[reg / 32] &= ~(1u << (reg % 32));
+    link.write_words(reply_ignore + offset, ignore);
+    reply_index = link.word(reply_count + offset);
+    send_register(reg, {}, 16, true);
+}
+std::vector<Bytes> Host::replies() {
+    const auto count = link.word(reply_count + offset);
+    if (count - reply_index > reply_entries) reply_index = count - reply_entries;
+    std::vector<Bytes> result;
+    for (; reply_index != count; ++reply_index) {
+        const auto entry = link.bytes(reply_ring + offset + (reply_index % reply_entries) * reply_entry, reply_entry);
+        const auto size = std::min<size_t>(entry[4], reply_entry - 5);
+        result.emplace_back(entry.begin() + 5, entry.begin() + 5 + size);
+    }
+    return result;
+}
+void Host::stop_replies() { link.write_words(reply_ignore + offset, std::vector<uint32_t>(8, 0)); }
 bool Host::downlink_busy() { return link.word(downlink + 4) != 0; }
 std::pair<uint32_t, Bytes> Host::notification(uint8_t id) {
     const auto data = link.bytes(notifications + offset + id * notification_size, notification_size);

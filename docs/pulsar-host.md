@@ -67,7 +67,8 @@ Each chunk starts with two bytes. The first holds ID bits 0–4 and length bits 
 | ID | Size | Meaning |
 | ---: | ---: | --- |
 | 0 | 1 | Battery percent |
-| 1 | 18 | IMU sample: 32-bit µs timestamp, a zero 16-bit field, accelerometer in milli-g, gyroscope at 1/8.192 °/s per count. Sent every 1980 µs. See [the SteamVR driver](steamvr-driver.md#imu) |
+| 1 | 18 | IMU sample: 48-bit µs timestamp, accelerometer in milli-g, gyroscope at 1/8.192 °/s per count. Sent every 1980 µs. See [the SteamVR driver](steamvr-driver.md#imu) |
+| 28 | 14 | IMU sample from newer controller firmware, sent instead of ID 1: the low 16 bits of the µs timestamp, then the same accelerometer and gyroscope values. Reported in [issue #4](https://github.com/Futuremappermydud/nice-touch/issues/4); the firmware and `libsyncboss.so` examined here predate it |
 | 2 | 4 | Thumbstick X and Y as signed 16-bit values, divided by 32767 or 32768 |
 | 3 | 3 | Trigger and grip as two 12-bit values. SyncBoss reports `raw / 4095`, which is 1.0 at rest. The Frame tool reports `1 - raw / 4095` |
 | 4 | 1 | Buttons. Bit 0 is A or X, bit 1 is B or Y, bit 2 is the thumbstick click, and bit 3 is the system button |

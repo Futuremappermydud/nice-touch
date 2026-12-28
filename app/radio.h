@@ -60,7 +60,7 @@ struct RadioStats {
 };
 class Host {
     Fd spi;
-    uint32_t token = 0, offset = 0, keepalive = 0, rx_index = 0, imu_index = 0, frame_index = 0;
+    uint32_t token = 0, offset = 0, keepalive = 0, rx_index = 0, imu_index = 0, frame_index = 0, reply_index = 0;
     int spi_failures = 0, timestamp_shift = 0;
     uint16_t nonce;
     double next_keepalive = 0;
@@ -75,7 +75,12 @@ public:
     explicit Host(RoyLink& link, Bond bond, const std::optional<Bond>& secondary = {});
     void start(bool use_spi, const std::vector<Address>& targets);
     std::optional<Frame> poll(bool accept_connections);
-    void send_register(uint8_t reg, const Bytes& data, uint32_t repeat = 16);
+    void send_register(uint8_t reg, const Bytes& data, uint32_t repeat = 16, bool read = false);
+    // Asks for a register. The answer arrives in replies(), which holds only that register's
+    // frames until stop_replies().
+    void read_register(uint8_t reg);
+    std::vector<Bytes> replies();
+    void stop_replies();
     bool downlink_busy();
     std::pair<uint32_t, Bytes> notification(uint8_t id);
     std::string message_summary();

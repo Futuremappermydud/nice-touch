@@ -1,0 +1,16 @@
+[Unit]
+Description=Nice Touch extended-volume camera tracking
+After=steamvr.service nice-touch.service
+BindsTo=steamvr.service nice-touch.service
+ConditionPathExists=%h/.local/state/nice-touch/evpr.map
+ConditionPathExists=%h/.local/state/nice-touch/quest-models/extended_volume_pose_regression/model.ptl
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/nice-touch
+ExecStart=%h/.local/share/nice-touch/build/evpr-capture --live %h/.local/state/nice-touch/quest-models/extended_volume_pose_regression/model.ptl %h/.local/state/nice-touch/evpr.map
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=steamvr.service

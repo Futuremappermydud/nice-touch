@@ -4,7 +4,22 @@ The `nice_touch` driver adds bonded Touch Plus controllers to SteamVR on the Fra
 
 Tap the left controller's Menu button or the right controller's Meta button to open or close the SteamVR dashboard. Hold either button and squeeze either trigger for a screenshot. The dashboard stays in its current state when you use the screenshot shortcut.
 
-The Frame's built-in XRService tracker estimates each controller's position and orientation from its IR LEDs and IMU. Each hand has its own factory LED calibration. If XRService stops producing a pose, for example when the two controllers touch and hide each other's LEDs, the driver holds the last optical position and keeps turning the controller with the IMU. Quest does the same. Until the first optical pose arrives after connecting, the driver uses IMU orientation and a headset-anchored elbow model. Set `driver_nice_touch.constellationTracking` to `false` in SteamVR settings to use the elbow model only.
+The Frame's built-in XRService tracker estimates each controller's position and orientation from its IR LEDs and IMU. Each hand has its own factory LED calibration. If XRService stops producing a pose, for example when the two controllers touch and hide each other's LEDs, the driver holds the last optical position and keeps turning the controller with the IMU. Quest does the same.
+
+XRService itself keeps publishing a pose when few LEDs face the cameras, and that pose can be wrong ([issue #9](https://github.com/Futuremappermydud/nice-touch/issues/9)). The pose block has no tracking status, so `steamvr/src/camera_fix.h` compares consecutive poses and the driver holds the position as above when it finds one of these:
+
+| Failure | Sign | Followed again |
+| --- | --- | --- |
+| Wrong heading: the LEDs are matched to a pose turned about the vertical | The heading changes by more than 0.6 rad that the gyro doesn't explain. In the recording it flipped 135° in one 4 ms sample and back 15 s later | When the heading flips back, or after 1 s of real movement in which the cameras and IMU agree |
+| Sliding: the cameras keep correcting the position one way | More than 4.5 cm within 0.8 s that the velocity doesn't explain. Not judged around movement faster than 1.5 m/s, where larger corrections are normal | Below 0.03 m/s over 0.4 s |
+| Coasting: no camera corrections, for up to 60 s (`maxTimeWithoutVisualPoseUpdateFor6DoFImuPrediction`) | None for 0.3 s and more than 3 cm of movement | When corrections return |
+| Position jump | A single unexplained step over 3 cm | After at least 0.2 s of consistent samples |
+
+The thresholds come from one 2 minute recording of a pair of Touch Plus (firmware 207.5.0). The position is compared with the velocity because the published acceleration still contains the bias XRService subtracts, so comparing the velocity with the acceleration looks like a constant stream of camera corrections.
+
+The optional [EVPR worker](evpr.md#trying-extended-volume-tracking-on-the-frame) can update that held position during a dropout. It never supplies button state or replaces the IMU orientation.
+
+Until the first optical pose arrives after connecting, the driver uses IMU orientation and a headset-anchored elbow model. Set `driver_nice_touch.constellationTracking` to `false` in SteamVR settings to use the elbow model only.
 
 SteamVR extrapolates each pose linearly from its sample time to the time an application asks for. For the optical pose, the driver passes rates chosen so that this extrapolation matches Quest 3's own Touch Plus predictor ([pose prediction](quest-prediction.md)) at the horizon SteamVR uses. That horizon is the sample's age plus SteamVR's lead, computed as 3 ms running start, one display frame and the headset's vsync-to-photons time (19.7 ms at 144 Hz). Like Quest, the driver:
 
@@ -14,6 +29,16 @@ SteamVR extrapolates each pose linearly from its sample time to the time an appl
 - holds the sample's pose with no extrapolation past 200 ms.
 
 XRService's acceleration field is the accelerometer's specific force in the controller frame. The driver rotates it into XRService's world, where up is −Y, then removes gravity.
+
+## Steam Link
+
+For [issue #8](https://github.com/Futuremappermydud/nice-touch/issues/8), run `build/nice-touch-ctl steam-link on` and restart SteamVR before connecting to the PC. The setting persists across updates. Use `steam-link off` and restart to restore local Touch bindings. This compatibility mode still needs verification on a live Frame and PC.
+
+The driver reads Valve's installed Frame controller input profile, uses its controller type and stick and face-button paths, and selects SteamVR's stock Touch Plus render models. Only the physical system button is reported to SteamVR. The local dashboard and screenshot shortcuts and extra proximity controls are omitted. A missing or incompatible Frame profile leaves the local bindings active and logs the reason. The radio service still identifies the hardware as Touch Plus, so switching back to the stock pair works the same way.
+
+The [Frame layout](https://frametop.github.io/frametop/testbench/docs/controller-inputs.html) puts all four letter buttons on the right. In this mode, right A/B stay A/B and left X/Y map to D-pad down/left. Check the game's bindings if it expects different directions.
+
+Run `build/nice-touch-ctl steam-link` and check for `active profile frame_controller`. Verify that both hands move and send buttons on the PC, that one menu press opens a single dashboard, and that the dashboard stays unified after switching back to Frame controllers in the same session.
 
 ## Install
 
@@ -38,16 +63,22 @@ network. Use `--left-bond` to choose a different path for the second bond. See
 | Part | Runs in | Role |
 | --- | --- | --- |
 | [`roy/host.cpp`](../roy/host.cpp) | Roy RAM | Pulsar host, uplink decryption, notification table, IMU orientation filter, and an 8-entry ring of 104-byte frames written every 2 ms |
-| [`app/service.cpp`](../app/service.cpp) | systemd user service | Loads the program over SWD, answers connection requests, reads both streams over hardware SPI with SWD fallback, publishes `/dev/shm/nice-touch-right` and `/dev/shm/nice-touch-left`, and keeps the IR LED configuration applied over the downlink (`--led-period/--led-ontime/--led-delay`, default 33333/75/−9 µs) |
+| [`app/service.cpp`](../app/service.cpp) | systemd user service | Loads the program over SWD, answers connection requests, reads both streams over hardware SPI with SWD fallback, publishes `/dev/shm/nice-touch-right` and `/dev/shm/nice-touch-left`, and keeps the IR LED configuration applied over the downlink (`--led-period/--led-ontime/--led-delay`, default auto/75/−9 µs) |
 | [`steamvr/src/driver.cpp`](../steamvr/src/driver.cpp) | vrserver | Reads both shared blocks, registers each connected controller, and reports its inputs and pose |
 
 The service shares `/dev/spidev0.1` with SteamVR's `driver_cv.so`. Linux serializes individual SPI transfers. Roy accepts a tagged frame request and echoes its token with the frame in a separate transfer. The first 256 reply bytes are zero because the [observed SteamVR transactions](roy-spi-protocol.md) are at most 256 bytes. SteamVR continues to own its data-ready GPIO. The service holds `/tmp/roy_dongle_program.lock` so vrserver cannot reprogram Roy during the session. At SteamVR start, vrserver briefly holds that lock itself. The service then retries after three seconds.
 
 Roy runs the orientation filter and updates its frame ring at 500 Hz. The service polls each controller at up to 250 Hz with a tagged request (`NTF1` for the primary endpoint, `NTF2` for the secondary). The request names how many IMU samples the service already has. Roy's reply carries the newest frame, then every raw IMU sample since then, up to 32 (64 ms). XRService receives every sample the controller sends, about 500 per second. With only the newest sample per poll, it received about 99 per second and kept resetting its controller filter during fast motion. Roy runs the SPI handler inside its radio waits, so each reply copies only a few entries, and the handler never starts within 50 µs of a radio deadline. When a longer copy was allowed to delay beacons, uplink decoding fell from 99% to 64%. SWD remains available for loading and resetting Roy, connection requests, LED control, clock sync, and diagnostics. The service falls back to reading frames over SWD if the SPI device cannot be opened or three consecutive frame requests fail. `--swd` selects SWD frame reads explicitly.
 
+The service starts with a 33,333 µs period and measures the exposure cadence, including the 30,000 µs period reported in [issue #4](https://github.com/Futuremappermydud/nice-touch/issues/4). An explicit nonzero `--led-period` selects a fixed period without automatic phase adjustment. A controller with live button packets and no IMU still reports inputs. The pose stays invalid until tracking is available.
+
 ## IMU
 
-Notification 1 carries one sample about every 1980 µs. The layout is a 32-bit µs timestamp, a 16-bit field that is always zero, three accelerometer values, and three gyroscope values. The scales were fitted from a recorded motion sequence:
+Notification 1 carries one sample about every 1980 µs. The layout is a 48-bit µs timestamp, three accelerometer values, and three gyroscope values. Newer controller firmware sends notification 28 instead, with only the low 16 bits of the timestamp. Roy restores the rest from the beacon count and stores both as the 18-byte form (`roy/imu_format.h`). The scales were fitted from a recorded motion sequence:
+
+The short form was checked against Quest 3 build `53145330037100520`: its controller firmware defines notification 28 as 14 bytes, and its `libsyncboss.so` reads a 16-bit timestamp, accelerometer, then gyroscope, with the scales of notification 1.
+
+The service reads the controller's firmware version (Pulsar register `0x24`) once per connection, for the log, `nice-touch-ctl status` and the app. The record starts `[u8 major][u8 minor][u16 patch]`. It is only for diagnosis: a controller that doesn't answer works as before. Quest build `52433670036000520` carries version 207.5.0, and `53145330037100520` carries 210.37.65535. Both define notification 1, so the version doesn't prove which form a controller sends.
 
 | Sensor | Scale | Evidence |
 | --- | --- | --- |

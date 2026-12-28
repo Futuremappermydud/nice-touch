@@ -4,6 +4,7 @@
 #include "phase.h"
 #include "stream.h"
 #include "wake_radio.h"
+#include "../tracking/csid_vc.h"
 
 #include <sys/file.h>
 
@@ -107,6 +108,7 @@ class Service {
     LocalSocket haptics{"haptics.sock", SOCK_DGRAM};
     KnownControllers known;
     SteamVrPower power;
+    csid_vc::Watcher csid_vc_watcher;
     std::unique_ptr<Publisher> primary, left;
     std::vector<ControllerStream> streams;
     std::vector<std::string> scanning;
@@ -133,6 +135,7 @@ class Service {
             const bool live = it != streams.end() && it->connected;
             quest.push_back({{"side", side}, {"paired", paired != nullptr}, {"id", paired ? Json(paired->serial) : Json()},
                              {"connected", live}, {"battery", live ? nullable(it->host.input.battery) : Json()},
+                             {"firmware", live ? nullable(it->firmware) : Json()},
                              {"link", live && it->quality ? Json(rounded(*it->quality)) : Json()}});
         }
         auto add_frame = [&](const std::string& serial, const FrameController& value) {
@@ -201,6 +204,7 @@ class Service {
         commands(time);
         if (time >= next_report) {
             next_report = time + .5;
+            if (const auto fixed = csid_vc_watcher.Poll(); !fixed.empty()) log("fixed CSID VC filter (" + fixed + ")");
             auto report = frame_report(time);
             if (report) {
                 for (const auto& entry : *report) {

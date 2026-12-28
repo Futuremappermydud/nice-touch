@@ -5,7 +5,7 @@
 namespace nt {
 constexpr double gravity = 9.80665;
 struct LedSettings {
-    int period = 33333, ontime = 75, delay = -9;
+    int period = 0, ontime = 75, delay = -9;
     void validate() const;
 };
 class Publisher {
@@ -46,6 +46,9 @@ class ControllerStream {
     uint32_t imu_seen = 0;
     double imu_mark = 0, next_imu_report = 0;
     void check_imu(double time, bool changed);
+    int firmware_tries = 0;
+    double next_firmware = 0;
+    void update_firmware(double time, bool changed);
     bool haptics_enabled = false;
     struct Effect { double issued, duration; uint8_t level; };
     std::optional<Effect> pending;
@@ -56,6 +59,7 @@ public:
     std::string side;
     bool connected = false;
     std::optional<double> quality;
+    std::optional<std::string> firmware;
     double buffered_until = 0;
     ControllerStream(Host& host, Publisher& publisher, LedSettings leds, std::string side);
     void update(const Frame& frame, int period, int delay);
