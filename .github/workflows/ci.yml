@@ -38,6 +38,7 @@ jobs:
       - name: Build and check
         run: |
           make -j"$(nproc)" OPENVR_INCLUDE="$RUNNER_TEMP/openvr" all check
+          python3 -B tests/steamlink.py
           /usr/bin/python3 -m unittest discover -s tests -p "test_*.py"
           /usr/bin/python3 -m compileall -q pulsar roy tracking quest
           bash -n install.sh
@@ -58,9 +59,10 @@ jobs:
             printf 'dev-%s\n' "${GITHUB_SHA::12}" > VERSION
           fi
           tar -czf "$RUNNER_TEMP/nice-touch-linux-arm64.tar.gz" \
+            steamlink/README.md \
             VERSION LICENSE install.sh \
             build/{nice-touch,nice-touch-service,nice-touch-ctl,nice-touch-vr,nice-touch-pair,nice-touch-bindings} \
-            build/{evpr-run,evpr-capture} quest/quest_models.py tracking/evpr_replay.py \
+            build/{evpr-run,evpr-capture,libnice_touch_link.so} quest/quest_models.py tracking/evpr_replay.py \
             build/{host.elf,host-spi.elf,listen.elf,stock-wake.elf} \
             steamvr/{install.sh,uninstall.sh,nice-touch.service,nice-touch-evpr.service} \
             steamvr/nice_touch/{bin/linuxarm64/driver_nice_touch.so,driver.vrdrivermanifest,resources} \

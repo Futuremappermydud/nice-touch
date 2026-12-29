@@ -35,6 +35,7 @@
 
 #include "../../evpr/tracking.h"
 #include "input_profile.h"
+#include "../../app/steamlink.h"
 #include "camera_fix.h"
 #include "exposure_tap.h"
 #include "qtap.h"
@@ -798,7 +799,12 @@ public:
         const float laser_inward = Setting("laserInward", 0.007), laser_tilt = Setting("laserTilt", NAN);
         const char *home = std::getenv("HOME");
         profile_ = {};
-        if (home && access((std::string(home) + "/.local/state/nice-touch/steam-link").c_str(), F_OK) == 0) {
+        // Use the Touch profile only when the rootless Steam Link patch is enabled,
+        // verified for this SteamVR build, staged, and active in Steam's environment.
+        if (nt::steamlink::driver_active(SteamVrRoot())) {
+            profile_.native_touch = true;
+            Log("nice_touch: Steam Link input patch active, using Oculus Touch bindings\n");
+        } else if (home && access((std::string(home) + "/.local/state/nice-touch/steam-link").c_str(), F_OK) == 0) {
             try {
                 std::ifstream file(SteamVrRoot() + "/drivers/frame_controller/resources/input/frame_controller_profile.json");
                 profile_ = InputProfile::Frame(nlohmann::json::parse(file));
@@ -807,8 +813,9 @@ public:
                 Log("nice_touch: cannot use Steam Link profile: %s\n", e.what());
             }
         }
-        right_.render_model = profile_.frame ? "oculus_quest_plus_controller_right" : RenderModel(true, laser_inward, laser_tilt);
-        left_.render_model = profile_.frame ? "oculus_quest_plus_controller_left" : RenderModel(false, laser_inward, laser_tilt);
+        const bool stock_model = profile_.frame || profile_.native_touch;
+        right_.render_model = stock_model ? "oculus_quest_plus_controller_right" : RenderModel(true, laser_inward, laser_tilt);
+        left_.render_model = stock_model ? "oculus_quest_plus_controller_left" : RenderModel(false, laser_inward, laser_tilt);
         right_.reader = std::make_unique<StateReader>(path);
         left_.reader = std::make_unique<StateReader>("/dev/shm/nice-touch-left");
         const char *runtime = std::getenv("XDG_RUNTIME_DIR");

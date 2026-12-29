@@ -82,6 +82,12 @@ void coordinates() {
 void profile() {
     using nice_touch::InputProfile;
     InputProfile local;
+    assert(std::string(local.Type()) == "nice_touch");
+    InputProfile touch;
+    touch.native_touch = true;
+    assert(!touch.frame && std::string(touch.Type()) == "oculus_touch");
+    assert(std::string(touch.Path()) == "{oculus}/input/touch_profile.json");
+    assert(touch.Stick() == "/input/joystick" && touch.Face(false, true) == "/input/x");
     assert(!local.frame && local.Face(false, true) == "/input/x" && local.Stick() == "/input/joystick");
     nlohmann::json profile = {{"controller_type", "frame_controller"}};
     for (auto path : {"/input/a", "/input/b", "/input/system", "/input/trigger", "/input/thumbstick"})

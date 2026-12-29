@@ -9,6 +9,7 @@ export HOME="$tmp/home"
 mkdir "$HOME"
 [[ $(<VERSION) == "$2" && -s LICENSE ]]
 [[ -s steamvr/nice-touch-evpr.service && -x build/evpr-capture && -x build/evpr-run ]]
+[[ -s build/libnice_touch_link.so ]]
 [[ -s steamvr/nice_touch/bin/linuxarm64/driver_nice_touch.so ]]
 for hand in left right; do
     grep -q '"device_serial_number": "@SERIAL@"' "steamvr/nice_touch/resources/config/touch_plus_$hand.json"
@@ -30,3 +31,4 @@ build/nice-touch-ctl steam-link on
 test -f "$HOME/.local/state/nice-touch/steam-link"
 build/nice-touch-ctl steam-link off
 test ! -f "$HOME/.local/state/nice-touch/steam-link"
+build/nice-touch-ctl steam-link-patch status | grep -q '^off'

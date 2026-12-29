@@ -4,6 +4,8 @@ Use Quest 3 Touch Plus controllers with the Steam Frame, and switch between them
 
 Nice Touch runs on the Frame and connects your Touch Plus controllers through the Frame's built-in controller radio. You don't need a dongle. In SteamVR the controllers appear as Oculus Touch controllers, so games with Touch bindings work. The Frame's cameras track them.
 
+For PC streaming, see the [optional Steam Link input patch](steamlink/README.md). It is disabled by default and requires no administrator privileges.
+
 ## Requirements
 
 - A Steam Frame with SteamVR

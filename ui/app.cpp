@@ -1,3 +1,4 @@
+#include "../app/steamlink.h"
 #include "../app/common.h"
 #include "../app/update.h"
 
@@ -442,6 +443,17 @@ class Window {
     std::string installed_version, latest_version;
     bool checking = false;
     guint check_timer = 0, recheck_timer = 0;
+    GtkWidget* link_switch = gtk_switch_new();
+    GtkWidget* link_status = label("", "nt-update-text", true);
+    bool syncing_link = false;
+    void refresh_link() {
+        syncing_link = true;
+        const bool on = steamlink::enabled();
+        gtk_switch_set_active(GTK_SWITCH(link_switch), on);
+        gtk_widget_set_sensitive(link_switch, on || (steamlink::installed() && steamlink::compatible()));
+        set_text(link_status, steamlink::message());
+        syncing_link = false;
+    }
     GtkWidget* update_panel = box(16);
     GtkWidget* update_title = label("", "nt-update-title", false, 1);
     GtkWidget* update_text = label("", "nt-update-text", false, 1);
@@ -757,12 +769,36 @@ public:
         add(mode, choices);
         add(details, mode);
         add(body, details);
+        auto* patch = box(16);
+        auto* words = box(2, GTK_ORIENTATION_VERTICAL);
+        gtk_widget_set_hexpand(words, TRUE);
+        add(words, label("Steam Link input patch", "nt-section"));
+        add(words, link_status);
+        add(patch, words);
+        gtk_widget_set_valign(link_switch, GTK_ALIGN_CENTER);
+        gtk_widget_set_size_request(link_switch, 76, 40);
+        gtk_widget_set_tooltip_text(link_switch, "Use Touch Plus inputs during PC streaming. Remembers this choice after reboot.");
+        add(patch, link_switch);
+        add(body, patch);
+        refresh_link();
+        g_signal_connect(link_switch, "notify::active", G_CALLBACK(+[](GtkSwitch* sw, GParamSpec*, gpointer data) {
+            auto& self = *static_cast<Window*>(data);
+            if (self.syncing_link) return;
+            std::string error;
+            if (!steamlink::select(gtk_switch_get_active(sw), &error)) {
+                self.refresh_link();
+                set_text(self.link_status, error.empty() ? "Could not save this setting." : error);
+            } else {
+                self.refresh_link();
+            }
+        }), this);
         auto* scroller = gtk_scrolled_window_new();
         gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
         gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), body);
         gtk_window_set_child(GTK_WINDOW(window), scroller);
         show({}, true);
         timer = g_timeout_add(500, +[](gpointer data) -> gboolean {
+            static_cast<Window*>(data)->refresh_link();
             static_cast<Window*>(data)->update_async();
             return G_SOURCE_CONTINUE;
         }, this);

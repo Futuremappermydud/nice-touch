@@ -1,3 +1,4 @@
+#include "steamlink.h"
 #include "common.h"
 #include "modes.h"
 
@@ -68,12 +69,26 @@ void describe(const Json& status) {
 }
 int main(int argc, char** argv) {
     try {
+        if (argc >= 2 && std::string(argv[1]) == "steam-link-patch") {
+            using namespace nt::steamlink;
+            std::string op = argc == 2 ? "status" : argv[2];
+            if (argc > 3 || (op != "on" && op != "off" && op != "status")) return 2;
+            if (op != "status") {
+                std::string error;
+                if (!nt::steamlink::select(op == "on", &error)) {
+                    std::cerr << (error.empty() ? message() : error) << '\n';
+                    return 1;
+                }
+            }
+            std::cout << (enabled() ? "on  " : "off  ") << message() << '\n';
+            return 0;
+        }
         bool json = false;
         std::vector<std::string> args;
         for (int i = 1; i < argc; ++i) {
             const std::string value = argv[i];
             if (value == "--help") {
-                log("Usage: nice-touch-ctl [status [--json] | auto | frame | quest | use frame|quest | steam-link [on|off] | pair [cancel|dismiss]]");
+                log("Usage: nice-touch-ctl [status [--json] | auto | frame | quest | use frame|quest | steam-link-patch [on|off|status] | steam-link [on|off] | pair [cancel|dismiss]]");
                 return 0;
             }
             if (value == "--json") json = true;
@@ -98,6 +113,8 @@ int main(int argc, char** argv) {
                 fs::create_directories(state_dir());
                 atomic_write(path, "frame_controller\n");
             } else fs::remove(path);
+            if (steamlink::enabled())
+                log("The native Touch patch takes priority until steam-link-patch off.");
             log("Steam Link mode " + args[1] + ". Restart SteamVR to apply the controller profile.");
             return 0;
         }
