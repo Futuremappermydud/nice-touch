@@ -73,13 +73,15 @@ int main(int argc, char** argv) {
             using namespace nt::steamlink;
             std::string op = argc == 2 ? "status" : argv[2];
             if (argc > 3 || (op != "on" && op != "off" && op != "status")) return 2;
-            if (!installed()) { std::cerr << message() << '\n'; return 1; }
             if (op != "status") {
-                if (!nt::steamlink::select(op == "on")) return 1;
-                for (int i = 0; i < 80 && read(state) != op; ++i) usleep(100000);
+                std::string error;
+                if (!nt::steamlink::select(op == "on", &error)) {
+                    std::cerr << (error.empty() ? message() : error) << '\n';
+                    return 1;
+                }
             }
             std::cout << (enabled() ? "on  " : "off  ") << message() << '\n';
-            return read(state) == (enabled() ? "on" : "off") ? 0 : 1;
+            return 0;
         }
         bool json = false;
         std::vector<std::string> args;
@@ -111,7 +113,7 @@ int main(int argc, char** argv) {
                 fs::create_directories(state_dir());
                 atomic_write(path, "frame_controller\n");
             } else fs::remove(path);
-            if (steamlink::read(steamlink::state) == "on")
+            if (steamlink::enabled())
                 log("The native Touch patch takes priority until steam-link-patch off.");
             log("Steam Link mode " + args[1] + ". Restart SteamVR to apply the controller profile.");
             return 0;

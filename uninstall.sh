@@ -8,10 +8,6 @@ main() (
         exit 1
     fi
 
-    if [[ -f /etc/nice-touch-link/patch.py ]]; then
-        echo "Remove the optional Steam Link helper first with sudo bash ~/.local/share/nice-touch/steamlink/setup.sh remove" >&2
-        exit 1
-    fi
     user_systemd=false
     if systemctl --user show-environment >/dev/null 2>&1; then
         user_systemd=true
@@ -25,6 +21,8 @@ main() (
         systemctl --user disable --now nice-touch.service nice-touch-ui.service nice-touch-evpr.service 2>/dev/null || true
     fi
     rm -f "$units/nice-touch.service" "$units/nice-touch-ui.service" "$units/nice-touch-evpr.service" "$units"/*.wants/nice-touch{,-ui,-evpr}.service
+    rm -f "$units/steam.service.d/nice-touch-link.conf"
+    rmdir "$units/steam.service.d" 2>/dev/null || true
     rm -f "$HOME/.local/share/applications/nice-touch.desktop"
     if $user_systemd; then
         systemctl --user daemon-reload 2>/dev/null || true

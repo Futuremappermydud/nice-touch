@@ -1,51 +1,55 @@
-"""Run after make steamlink/touch.bin. Never mount or change live files."""
+"""Verify steamlink/touch.bin, header generation, and rootless LD_PRELOAD hygiene."""
 import hashlib
-import json
+import os
 from pathlib import Path
+import platform
+import subprocess
 import sys
+import tempfile
 import unittest
-from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'steamlink'))
-import patch as link
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'steamlink'))
+import gen_patch_header as gen
 
 
 class SteamLinkTest(unittest.TestCase):
-    def test_patch_code(self):
-        code = link.CODE.read_bytes()
-        self.assertEqual(hashlib.sha256(code).hexdigest(), link.CODE_HASH)
-        self.assertEqual(len(code), link.RANGES[-1][1])
+    def test_patch_code_and_header(self):
+        code_path = ROOT / 'steamlink/touch.bin'
+        code = code_path.read_bytes()
+        self.assertEqual(hashlib.sha256(code).hexdigest(), gen.CODE_HASH)
+        self.assertEqual(len(code), gen.RANGES[-1][1])
+        with tempfile.TemporaryDirectory() as tmp:
+            header = Path(tmp) / 'steamlink_patch.h'
+            gen.generate(code_path, header)
+            text = header.read_text()
+            self.assertIn('0x5ae58u, 4u', text)
+            self.assertIn('0x5af04u, 4u', text)
+            self.assertIn('0xe3460u, 240u', text)
 
-    def test_layout(self):
-        with self.assertRaises(link.Unsupported):
-            link.patch(b'unknown client')
-        data = bytearray(2494688)
-        with self.assertRaises(link.Unsupported):
-            link.patch(data)
-        before = link.fingerprint(data)
-        data[0x29c] ^= 1  # build ID
-        self.assertEqual(link.fingerprint(data), before)
-        for offset in (0x592a8, 0x5ae58, 0x5af04, 0xe3460, 0x1c4818):
-            data[offset] ^= 1
-            self.assertNotEqual(link.fingerprint(data), before)
-            data[offset] ^= 1
+    def test_preload_scoping(self):
+        lib = ROOT / 'build/libnice_touch_link.so'
+        if platform.system() != 'Linux' or not lib.is_file():
+            self.skipTest('libnice_touch_link.so not built on this host')
 
-    def test_manifest(self):
-        entries = [dict(controller_type='frame_controller',
-                        binding_url='vrlink_legacy_bindings_frame_controller.json'),
-                   dict(controller_type='other', binding_url='other.json')]
-        manifest = dict(legacy_binding_manifest=True, default_bindings=entries)
-        with self.assertRaises(link.Unsupported):
-            link.resources(json.dumps(manifest), b'{}')
-        # Test manifest handling without bundling Valve's binding file.
-        with patch.object(link, 'checked', side_effect=lambda data, expected: data):
-            result = link.resources(json.dumps(manifest), b'{}')
-            self.assertEqual(result['default_bindings'][:-1], entries)
-            self.assertEqual(result['default_bindings'][-1]['controller_type'], 'oculus_touch')
-            with self.assertRaises(link.Unsupported):
-                link.resources(json.dumps(result), b'{}')
-            with self.assertRaises(link.Unsupported):
-                link.resources('{"a":1,"a":2}', b'{}')
+        env = os.environ.copy()
+        env['LD_PRELOAD'] = str(lib)
+
+        # Shell wrappers keep LD_PRELOAD so run_vrlink.sh passes it to vrlink.
+        shell_out = subprocess.check_output(
+            ['/bin/bash', '-c', 'printf %s "$LD_PRELOAD"'],
+            env=env,
+            text=True,
+        )
+        self.assertEqual(shell_out, str(lib))
+
+        # Other processes strip libnice_touch_link.so before main() runs.
+        py_out = subprocess.check_output(
+            [sys.executable, '-c', 'import os; print(os.environ.get("LD_PRELOAD", ""), end="")'],
+            env=env,
+            text=True,
+        )
+        self.assertEqual(py_out, '')
 
 
 if __name__ == '__main__':

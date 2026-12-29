@@ -14,7 +14,7 @@ case ${1-} in
     '') make -C "$repo" all ;;
     --prebuilt)
         for path in build/{nice-touch,nice-touch-service,nice-touch-ctl,nice-touch-vr,nice-touch-pair,nice-touch-bindings} \
-            build/{evpr-run,evpr-capture} quest/quest_models.py tracking/evpr_replay.py build/{host.elf,host-spi.elf,listen.elf,stock-wake.elf} roy/swd.cfg \
+            build/{evpr-run,evpr-capture,libnice_touch_link.so} quest/quest_models.py tracking/evpr_replay.py build/{host.elf,host-spi.elf,listen.elf,stock-wake.elf} roy/swd.cfg \
             steamvr/nice_touch/bin/linuxarm64/driver_nice_touch.so; do
             [[ -f "$repo/$path" ]] || { echo "missing release file: $path" >&2; exit 1; }
         done
@@ -49,6 +49,15 @@ for service in nice-touch nice-touch-evpr; do
     chmod 644 "$unit"
     mv -fT -- "$unit" "$units/$service.service"
 done
+# If the user already enabled the optional Steam Link input patch, keep its drop-in pointed here.
+link_dropin="$units/steam.service.d/nice-touch-link.conf"
+if [[ -f "$link_dropin" ]]; then
+    cat > "$link_dropin" <<EOF
+# Managed by Nice Touch (disable Steam Link input patch or uninstall Nice Touch to remove)
+[Service]
+Environment="LD_PRELOAD=$repo/build/libnice_touch_link.so"
+EOF
+fi
 if $user_systemd; then
     systemctl --user daemon-reload
     systemctl --user enable nice-touch.service

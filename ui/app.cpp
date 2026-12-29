@@ -448,8 +448,9 @@ class Window {
     bool syncing_link = false;
     void refresh_link() {
         syncing_link = true;
-        gtk_switch_set_active(GTK_SWITCH(link_switch), steamlink::enabled());
-        gtk_widget_set_sensitive(link_switch, steamlink::installed());
+        const bool on = steamlink::enabled();
+        gtk_switch_set_active(GTK_SWITCH(link_switch), on);
+        gtk_widget_set_sensitive(link_switch, on || (steamlink::installed() && steamlink::compatible()));
         set_text(link_status, steamlink::message());
         syncing_link = false;
     }
@@ -783,9 +784,12 @@ public:
         g_signal_connect(link_switch, "notify::active", G_CALLBACK(+[](GtkSwitch* sw, GParamSpec*, gpointer data) {
             auto& self = *static_cast<Window*>(data);
             if (self.syncing_link) return;
-            if (!steamlink::select(gtk_switch_get_active(sw))) {
+            std::string error;
+            if (!steamlink::select(gtk_switch_get_active(sw), &error)) {
                 self.refresh_link();
-                set_text(self.link_status, "Could not save this setting.");
+                set_text(self.link_status, error.empty() ? "Could not save this setting." : error);
+            } else {
+                self.refresh_link();
             }
         }), this);
         auto* scroller = gtk_scrolled_window_new();

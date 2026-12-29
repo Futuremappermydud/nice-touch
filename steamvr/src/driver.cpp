@@ -799,8 +799,9 @@ public:
         const float laser_inward = Setting("laserInward", 0.007), laser_tilt = Setting("laserTilt", NAN);
         const char *home = std::getenv("HOME");
         profile_ = {};
-        // Use the Touch receiver only after the optional helper mounted both files.
-        if (nt::steamlink::read(nt::steamlink::state) == "on") {
+        // Use the Touch profile only when the rootless Steam Link patch is enabled,
+        // verified for this SteamVR build, staged, and active in Steam's environment.
+        if (nt::steamlink::driver_active(SteamVrRoot())) {
             profile_.native_touch = true;
             Log("nice_touch: Steam Link input patch active, using Oculus Touch bindings\n");
         } else if (home && access((std::string(home) + "/.local/state/nice-touch/steam-link").c_str(), F_OK) == 0) {
