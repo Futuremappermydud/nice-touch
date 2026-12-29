@@ -60,10 +60,10 @@ If the PC loses controller tracking or you see two dashboards while streaming, t
 
 When the LEDs face away, the [EVPR worker](docs/evpr.md#trying-extended-volume-tracking-on-the-frame) can use camera images to estimate controller motion. It can also move a hand incorrectly. It stays off unless you enable it.
 
-To install Nice Touch and extract the model in one step, supply your own **full Quest 3 firmware ZIP** on the Frame. For this prerelease, use the versioned installer after the release is published.
+To install Nice Touch and extract the model in one step, supply your own **full Quest 3 firmware ZIP** on the Frame:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Futuremappermydud/nice-touch/1.2.0-rc.2/install.sh | bash -s -- 1.2.0-rc.2 --firmware-zip "$HOME/Downloads/quest-3-update.zip"
+curl -fsSL https://raw.githubusercontent.com/Futuremappermydud/nice-touch/1.2.0/install.sh | bash -s -- 1.2.0 --firmware-zip "$HOME/Downloads/quest-3-update.zip"
 ```
 
 You can replace the file path with a quoted direct HTTPS link. For a firmware archive that lists updates on a `Quest_3_firmware` page, replace `--firmware-zip "…"` with `--firmware 'https://your-archive.example/'`. The installer uses Python 3, checks the extracted model on the CPU and keeps it in your user state directory across updates. The installer never uploads your firmware.
