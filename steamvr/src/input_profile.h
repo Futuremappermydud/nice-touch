@@ -9,6 +9,7 @@ namespace nice_touch {
 // profile, synthetic compositor actions and generated render models only exist here.
 struct InputProfile {
     bool frame = false;
+    bool stylus = false;  // the MX Ink; in Steam Link mode it still uses the Frame profile
     bool thumbstick = false;
     std::string left_first = "/input/x", left_second = "/input/y";
     bool grip_click = false;
@@ -43,9 +44,14 @@ struct InputProfile {
         return result;
     }
 
-    const char *Type() const { return frame ? "frame_controller" : "nice_touch"; }
+    const char *Type() const { return frame ? "frame_controller" : stylus ? "nice_touch_stylus" : "nice_touch"; }
     const char *Path() const {
-        return frame ? "{frame_controller}/input/frame_controller_profile.json" : "{nice_touch}/input/touch_plus_profile.json";
+        return frame ? "{frame_controller}/input/frame_controller_profile.json"
+             : stylus ? "{nice_touch}/input/stylus_profile.json" : "{nice_touch}/input/touch_plus_profile.json";
+    }
+    const char *Registered(bool right) const {
+        if (frame) return right ? "Steam_Frame_Controller_Right" : "Steam_Frame_Controller_Left";
+        return stylus ? "nice_touch/stylus" : right ? "nice_touch/touch_plus_right" : "nice_touch/touch_plus_left";
     }
     std::string Face(bool right, bool first) const {
         if (right) return first ? "/input/a" : "/input/b";

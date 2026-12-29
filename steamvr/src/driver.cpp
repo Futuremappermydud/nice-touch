@@ -107,6 +107,11 @@ constexpr HmdQuaternion_t kLeftImuFromRenderRotation{
     -kRightImuFromRenderRotation.y, -kRightImuFromRenderRotation.z};
 constexpr Vec3 kLeftImuFromRenderTranslation{
     -kRightImuFromRenderTranslation.x, kRightImuFromRenderTranslation.y, kRightImuFromRenderTranslation.z};
+// MX Ink: the mx_ink render mesh origin is the tip, in the Quest calibration frame (tip toward -Z).
+// The IMU frame matches the calibration axes, so the transform is the tip minus the calibration's
+// ImuPosition. /tmp/nice-touch-stylus-pose overrides it for tuning: "yaw pitch roll tx ty tz"
+// (degrees, metres), re-read twice a second.
+constexpr Vec3 kStylusImuFromRenderTranslation{-0.00224, -0.00005, -0.081405};
 
 Quat Multiply(const Quat &a, const Quat &b) {
     return {a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
@@ -281,11 +286,12 @@ public:
         : serial_id_(serial), right_(right), profile_(profile), arm_(arm), recenter_hold_(recenter_hold),
           xr_config_(std::move(xr_config)), render_model_(std::move(render_model)) {
         char text[64];
-        snprintf(text, sizeof(text), "TouchPlus-%016llx", static_cast<unsigned long long>(serial));
+        snprintf(text, sizeof(text), profile_.stylus ? "Stylus-%016llx" : "TouchPlus-%016llx",
+                 static_cast<unsigned long long>(serial));
         serial_ = text;
         // Only the geometry is shared. XRService gets the ID of this controller.
         const auto token = xr_config_.find("@SERIAL@");
-        if (token != std::string::npos) xr_config_.replace(token, 8, serial_.substr(10));
+        if (token != std::string::npos) xr_config_.replace(token, 8, serial_.substr(serial_.size() - 16));
     }
 
     const char *Serial() const { return serial_.c_str(); }
@@ -297,18 +303,16 @@ public:
     EVRInitError Activate(uint32_t object_id) override {
         object_id_ = object_id;
         PropertyContainerHandle_t props = VRProperties()->TrackedDeviceToPropertyContainer(object_id);
-        const char *side = right_ ? "right" : "left";
         VRProperties()->SetStringProperty(props, Prop_TrackingSystemName_String, "nice_touch");
-        VRProperties()->SetStringProperty(props, Prop_ManufacturerName_String, "Oculus");
+        VRProperties()->SetStringProperty(props, Prop_ManufacturerName_String, profile_.stylus ? "Logitech" : "Oculus");
         VRProperties()->SetStringProperty(props, Prop_ModelNumber_String,
-                                          right_ ? "Touch Plus (Right Controller)" : "Touch Plus (Left Controller)");
+                                          profile_.stylus ? "MX Ink"
+                                          : right_ ? "Touch Plus (Right Controller)" : "Touch Plus (Left Controller)");
         VRProperties()->SetStringProperty(props, Prop_SerialNumber_String, serial_.c_str());
         VRProperties()->SetStringProperty(props, Prop_RenderModelName_String, render_model_.c_str());
         VRProperties()->SetStringProperty(props, Prop_ControllerType_String, profile_.Type());
         VRProperties()->SetStringProperty(props, Prop_InputProfilePath_String, profile_.Path());
-        VRProperties()->SetStringProperty(props, Prop_RegisteredDeviceType_String,
-                                          profile_.frame ? (right_ ? "Steam_Frame_Controller_Right" : "Steam_Frame_Controller_Left")
-                                                         : (std::string("nice_touch/touch_plus_") + side).c_str());
+        VRProperties()->SetStringProperty(props, Prop_RegisteredDeviceType_String, profile_.Registered(right_));
         VRProperties()->SetInt32Property(props, Prop_ControllerRoleHint_Int32,
                                          right_ ? TrackedControllerRole_RightHand : TrackedControllerRole_LeftHand);
         VRProperties()->SetInt32Property(props, Prop_DeviceClass_Int32, TrackedDeviceClass_Controller);
@@ -374,6 +378,26 @@ public:
     }
 
     void Recenter() { recenter_requested_ = true; }
+
+    void LoadStylusTune(double now) {
+        if (now < next_stylus_tune_) return;
+        next_stylus_tune_ = now + 0.5;
+        double yaw = 0, pitch = 0, roll = 0;
+        Vec3 t = kStylusImuFromRenderTranslation;
+        if (FILE *f = std::fopen("/tmp/nice-touch-stylus-pose", "r")) {
+            double v[6];
+            if (std::fscanf(f, "%lf %lf %lf %lf %lf %lf", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6) {
+                yaw = v[0], pitch = v[1], roll = v[2];
+                t = {v[3], v[4], v[5]};
+            }
+            std::fclose(f);
+        }
+        const double d = 3.14159265358979323846 / 180;
+        Quat q = Multiply(Multiply(YawRotation(yaw * d), Quat{std::cos(pitch * d / 2), std::sin(pitch * d / 2), 0, 0}),
+                          Quat{std::cos(roll * d / 2), 0, 0, std::sin(roll * d / 2)});
+        stylus_rotation_ = {q.w, q.x, q.y, q.z};
+        stylus_translation_ = t;
+    }
 
     void Update(const SharedState *state, double now, bool trigger_down,
                 bool either_trigger_down, bool trigger_pressed, const evpr::Measurement &estimate) {
@@ -489,11 +513,19 @@ public:
         }
         if (pose.poseIsValid) {
             // SteamVR predicts the IMU pose before applying the local transform.
-            pose.qDriverFromHeadRotation = right_ ? kRightImuFromRenderRotation : kLeftImuFromRenderRotation;
-            const Vec3 &translation = right_ ? kRightImuFromRenderTranslation : kLeftImuFromRenderTranslation;
-            pose.vecDriverFromHeadTranslation[0] = translation.x;
-            pose.vecDriverFromHeadTranslation[1] = translation.y;
-            pose.vecDriverFromHeadTranslation[2] = translation.z;
+            if (profile_.stylus) {
+                LoadStylusTune(now);
+                pose.qDriverFromHeadRotation = stylus_rotation_;
+                pose.vecDriverFromHeadTranslation[0] = stylus_translation_.x;
+                pose.vecDriverFromHeadTranslation[1] = stylus_translation_.y;
+                pose.vecDriverFromHeadTranslation[2] = stylus_translation_.z;
+            } else {
+                pose.qDriverFromHeadRotation = right_ ? kRightImuFromRenderRotation : kLeftImuFromRenderRotation;
+                const Vec3 &translation = right_ ? kRightImuFromRenderTranslation : kLeftImuFromRenderTranslation;
+                pose.vecDriverFromHeadTranslation[0] = translation.x;
+                pose.vecDriverFromHeadTranslation[1] = translation.y;
+                pose.vecDriverFromHeadTranslation[2] = translation.z;
+            }
         }
         was_oriented_ = oriented && !optical && !held;
         {
@@ -722,6 +754,9 @@ private:
     uint64_t serial_id_;
     bool right_;
     InputProfile profile_;
+    HmdQuaternion_t stylus_rotation_{1, 0, 0, 0};
+    Vec3 stylus_translation_ = kStylusImuFromRenderTranslation;
+    double next_stylus_tune_ = 0;
     ArmModel arm_;
     double recenter_hold_;
     std::string serial_;
@@ -809,8 +844,11 @@ public:
         }
         right_.render_model = profile_.frame ? "oculus_quest_plus_controller_right" : RenderModel(true, laser_inward, laser_tilt);
         left_.render_model = profile_.frame ? "oculus_quest_plus_controller_left" : RenderModel(false, laser_inward, laser_tilt);
+        stylus_.render_model = profile_.frame ? right_.render_model : "{nice_touch}/rendermodels/mx_ink";
         right_.reader = std::make_unique<StateReader>(path);
         left_.reader = std::make_unique<StateReader>("/dev/shm/nice-touch-left");
+        stylus_.reader = std::make_unique<StateReader>("/dev/shm/nice-touch-stylus");
+        stylus_.stylus = true;
         const char *runtime = std::getenv("XDG_RUNTIME_DIR");
         std::string haptic_path = runtime && *runtime ? runtime : "/run/user/" + std::to_string(getuid());
         haptic_path += "/nice-touch/haptics.sock";
@@ -824,6 +862,7 @@ public:
         if (constellation || error != VRSettingsError_None) {
             right_.xr_config = ReadResource("config/touch_plus_right.json");
             left_.xr_config = ReadResource("config/touch_plus_left.json");
+            stylus_.xr_config = ReadResource("config/stylus.json");
             Log("nice_touch: xrservice feed enabled, right config %zu bytes, left config %zu bytes\n",
                 right_.xr_config.size(), left_.xr_config.size());
         }
@@ -860,6 +899,7 @@ public:
         haptic_socket_ = -1;
         right_.reader.reset();
         left_.reader.reset();
+        stylus_.reader.reset();
         ExposureTapRemove();
         QueueShareRemove();
         QtapRemove();
@@ -874,11 +914,17 @@ public:
         while (VRServerDriverHost()->PollNextEvent(&event, sizeof(event))) {
             if (event.eventType == VREvent_Input_HapticVibration && haptic_socket_ >= 0) {
                 const auto &effect = event.data.hapticVibration;
-                for (Device *device : {&right_, &left_}) {
+                for (Device *device : {&right_, &left_, &stylus_}) {
                     if (!device->active || !device->active->OwnsHaptic(effect)) continue;
+                    // The MX Ink's motor is much stronger than the Touch Plus's: limit its vibrations to 0.25. A
+                    // limit rather than a scale: weak pulses (the SteamVR menu's clicks) keep their strength, and
+                    // strong ones (Gravity Sketch asks for 0.6-0.85) stop buzzing hard.
+                    constexpr float kStylusHapticLimit = 0.25f;
+                    const float amplitude =
+                        device->stylus ? std::min(effect.fAmplitude, kStylusHapticLimit) : effect.fAmplitude;
                     HapticEvent packet{device->active->SerialId(),
                                        Monotonic() - std::max(0.0f, event.eventAgeSeconds),
-                                       effect.fDurationSeconds, effect.fAmplitude};
+                                       effect.fDurationSeconds, amplitude};
                     sendto(haptic_socket_, &packet, sizeof(packet), 0,
                            reinterpret_cast<const sockaddr *>(&haptic_address_), sizeof(haptic_address_));
                     break;
@@ -887,7 +933,7 @@ public:
         }
         WriteDeviceReport();
         std::lock_guard<std::mutex> lock(add_mutex_);
-        for (Device *device : {&right_, &left_}) {
+        for (Device *device : {&right_, &left_, &stylus_}) {
             if (!device->pending) continue;
             auto *controller = device->pending.get();
             if (VRServerDriverHost()->TrackedDeviceAdded(controller->Serial(), TrackedDeviceClass_Controller, controller)) {
@@ -913,6 +959,7 @@ private:
         std::unique_ptr<TouchPlusController> active;
         double next_add_try = 0;
         bool trigger_down = false;
+        bool stylus = false;
         evpr::Measurement estimate{};
     };
 
@@ -929,9 +976,11 @@ private:
             std::lock_guard<std::mutex> lock(add_mutex_);
             active = device.active.get();
             if (state && !active && !device.pending && now >= device.next_add_try) {
+                InputProfile profile = profile_;
+                profile.stylus = device.stylus;
                 // RunFrame registers the device on SteamVR's thread.
                 device.pending = std::make_unique<TouchPlusController>(
-                    right, state->serial, arm_, recenter_hold_, device.xr_config, device.render_model, profile_);
+                    right, state->serial, arm_, recenter_hold_, device.xr_config, device.render_model, profile);
             }
         }
         if (active) active->Update(state, now, device.trigger_down, either_trigger_down, trigger_pressed, device.estimate);
@@ -1034,12 +1083,15 @@ private:
                                    (left_.trigger_down && !left_trigger_was_down);
             UpdateDevice(right_, true, right_connected ? &right_state : nullptr, now, either_trigger_down, trigger_pressed);
             UpdateDevice(left_, false, left_connected ? &left_state : nullptr, now, either_trigger_down, trigger_pressed);
+            SharedState stylus_state{};
+            bool stylus_connected = ReadConnectedState(stylus_, true, now, stylus_state);
+            UpdateDevice(stylus_, true, stylus_connected ? &stylus_state : nullptr, now, either_trigger_down, trigger_pressed);
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
     }
 
     InputProfile profile_;
-    Device right_, left_;
+    Device right_, left_, stylus_;
     sockaddr_un haptic_address_{};
     int evpr_fd_ = -1;
     int haptic_socket_ = -1;
