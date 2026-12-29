@@ -10,6 +10,7 @@ units="$HOME/.config/systemd/user"
 systemctl --user disable --now nice-touch.service nice-touch-ui.service nice-touch-evpr.service 2>/dev/null || true
 rm -f "$units/nice-touch.service" "$units/nice-touch-ui.service" "$units/nice-touch-evpr.service" "$units"/*.wants/nice-touch{,-ui,-evpr}.service
 rm -f "$HOME/.local/share/applications/nice-touch.desktop"
+rm -f "$HOME/.local/share/openxr/1/api_layers/implicit.d/XrApiLayer_nicetouch_mx_ink.json"
 systemctl --user daemon-reload 2>/dev/null || true
 /opt/steamvr/bin/vrpathreg.sh removedriver "$here/nice_touch"
 echo "Removed. Restart SteamVR to unload the driver: systemctl --user restart steamvr.service"

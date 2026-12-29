@@ -2,12 +2,14 @@
 #include "radio.h"
 
 namespace nt {
-// A Touch Plus in pairing mode advertises its 64-bit ID and a type word on Roy's discovery channel.
-// Bit 16 of the type is set on the right controller (left ab41… 0x10001601, right e135… 0x10011601).
+// A controller in pairing mode advertises its 64-bit ID and a type word on Roy's discovery channel.
+// On a Touch Plus, bit 16 of the type is set on the right controller (left ab41… 0x10001601,
+// right e135… 0x10011601). The MX Ink's type hasn't been recorded yet.
 struct Advert {
     uint64_t id;
     uint32_t type;
     std::string side() const { return type >> 16 & 1 ? "right" : "left"; }
+    bool touch_plus() const { return (type & ~0x10000u) == 0x10001601; }
 };
 
 // Owns Roy for one pairing attempt and resets it to its stock firmware afterwards.

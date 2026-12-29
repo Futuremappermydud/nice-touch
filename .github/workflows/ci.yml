@@ -65,6 +65,7 @@ jobs:
             steamvr/{install.sh,uninstall.sh,nice-touch.service,nice-touch-evpr.service} \
             steamvr/nice_touch/{bin/linuxarm64/driver_nice_touch.so,driver.vrdrivermanifest,resources} \
             ui/{nice-touch.desktop.in,nice-touch.png} \
+            build/libXrApiLayer_nicetouch_mx_ink.so openxr/XrApiLayer_nicetouch_mx_ink.json.in \
             roy/swd.cfg
           bash tests/archive.sh "$RUNNER_TEMP/nice-touch-linux-arm64.tar.gz" "$(<VERSION)"
           if [[ $REF_TYPE == tag && $REF_NAME =~ ^[a-zA-Z0-9._-]+$ && -f docs/releases/$REF_NAME.md ]]; then

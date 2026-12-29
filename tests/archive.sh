@@ -10,8 +10,10 @@ mkdir "$HOME"
 [[ $(<VERSION) == "$2" && -s LICENSE ]]
 [[ -s steamvr/nice-touch-evpr.service && -x build/evpr-capture && -x build/evpr-run ]]
 [[ -s steamvr/nice_touch/bin/linuxarm64/driver_nice_touch.so ]]
-for hand in left right; do
-    grep -q '"device_serial_number": "@SERIAL@"' "steamvr/nice_touch/resources/config/touch_plus_$hand.json"
+[[ -s build/libXrApiLayer_nicetouch_mx_ink.so && -s openxr/XrApiLayer_nicetouch_mx_ink.json.in ]]
+[[ -s steamvr/nice_touch/resources/rendermodels/mx_ink/mx_ink.obj ]]
+for config in touch_plus_left touch_plus_right stylus; do
+    grep -q '"device_serial_number": "@SERIAL@"' "steamvr/nice_touch/resources/config/$config.json"
 done
 if find . \( -name '*.ptl' -o -name '*.pgm' -o -name '*.bond.json' -o -name '*.map' -o -name '*.hxfg' -o -name quest-extract \) -print -quit | grep -q .; then
     echo 'Private data in release archive' >&2

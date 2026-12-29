@@ -39,8 +39,10 @@ void describe(const Json& status) {
         std::cout << '\n';
     }
     std::cout << "Quest Touch Plus:\n";
-    for (const auto& touch : status.at("quest")) {
-        std::cout << "  " << std::left << std::setw(5) << touch.value("side", "") << ' ';
+    auto hands = status.at("quest");
+    if (status.contains("stylus")) hands.push_back(status["stylus"]);
+    for (const auto& touch : hands) {
+        std::cout << "  " << std::left << std::setw(6) << touch.value("side", "") << ' ';
         if (!truth(touch, "paired")) {
             std::cout << "not paired\n";
             continue;
@@ -73,7 +75,7 @@ int main(int argc, char** argv) {
         for (int i = 1; i < argc; ++i) {
             const std::string value = argv[i];
             if (value == "--help") {
-                log("Usage: nice-touch-ctl [status [--json] | auto | frame | quest | use frame|quest | steam-link [on|off] | pair [cancel|dismiss]]");
+                log("Usage: nice-touch-ctl [status [--json] | auto | frame | quest | use frame|quest | steam-link [on|off] | pair [stylus|cancel|dismiss]]");
                 return 0;
             }
             if (value == "--json") json = true;
@@ -105,6 +107,8 @@ int main(int argc, char** argv) {
         if (action == "status" && args.size() <= 1) command = {{"cmd", "status"}};
         else if (mode_name(action) && args.size() == 1) command = {{"cmd", "mode"}, {"mode", action}};
         else if (action == "use" && args.size() == 2 && pair_name(args[1])) command = {{"cmd", "use"}, {"pair", args[1]}};
+        else if (action == "pair" && args.size() == 2 && args[1] == "stylus")
+            command = {{"cmd", "pairing"}, {"action", "start"}, {"device", "stylus"}};
         else if (action == "pair" && args.size() <= 2)
             command = {{"cmd", "pairing"}, {"action", args.size() == 2 ? args[1] : "start"}};
         else throw std::runtime_error("invalid command; see nice-touch-ctl --help");

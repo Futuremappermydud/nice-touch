@@ -24,6 +24,7 @@ For installing and using Nice Touch, see the [README](README.md).
 - [SteamVR driver](docs/steamvr-driver.md) covers installation from a checkout, the Roy/service/driver split, IMU scales and axes, prediction, haptics, and what is not done.
 - [Switching between Frame and Quest controllers](docs/controller-switching.md) covers automatic switching, the Touch Plus wake probe in the stock firmware, powering off Frame controllers, the Nice Touch app and the control socket.
 - [Pulsar host and controller input](docs/pulsar-host.md) covers the beacon, connection, encryption and notification formats, and how to read controller input on the Frame.
+- [MX Ink](docs/mx-ink.md) covers the stylus: its inputs, how it shares the right hand, and the optional OpenXR layer.
 - [Pairing and radio operation](docs/pairing.md) covers the Quest pairing trace, Pulsar register exchange, pairing from the app or by hand, and recovery.
 - [LED phase lock](docs/led-phase-lock.md) covers timing the Touch Plus IR LEDs to the Frame's controller-camera exposure.
 - [XRService controller queues](docs/xrservice-controller-queues.md) covers the `driver_cv` side of the controller tracking interface.

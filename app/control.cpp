@@ -42,6 +42,8 @@ Json Control::reply(const Json& request) {
     else if (cmd == "pairing") {
         const auto action = request.at("action").get<std::string>();
         require(action == "start" || action == "cancel" || action == "dismiss", "action must be start, cancel or dismiss");
+        const auto device = request.value("device", "touch");
+        require(device == "touch" || device == "stylus", "device must be touch or stylus");
     }
     else throw std::runtime_error("unknown command " + cmd);
     require(commands.size() < 1024, "too many pending commands");

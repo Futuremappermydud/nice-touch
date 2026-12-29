@@ -136,9 +136,12 @@ bool pairing_active(const Json& pairing) {
     const auto state = pairing.value("state", "off");
     return state == "searching" || state == "pairing";
 }
-// Names the buttons to hold on each Touch Plus that still needs pairing.
+bool pairing_stylus(const Json& pairing) { return pairing.value("device", "touch") == "stylus"; }
+// Names the buttons to hold on the stylus, or on each Touch Plus that still needs pairing.
 std::string pairing_advice(const Json& pairing, const Json& touch) {
-    if (!pairing.value("side", Json()).is_null()) return "Keep the controller close until it’s paired.";
+    const bool pen = pairing_stylus(pairing);
+    if (!pairing.value("side", Json()).is_null())
+        return pen ? "Keep the MX Ink close until it’s paired." : "Keep the controller close until it’s paired.";
     const auto done = pairing.value("paired", Json::array());
     bool left = false, right = false;
     for (const auto& item : touch) {
@@ -146,7 +149,8 @@ std::string pairing_advice(const Json& pairing, const Json& touch) {
         if (truth(item, "paired") || std::find(done.begin(), done.end(), hand) != done.end()) continue;
         (hand == "left" ? left : right) = true;
     }
-    std::string text = left && !right ? "Hold Menu and Y on the left Touch Plus until its light blinks."
+    std::string text = pen ? "Hold the MX Ink’s back button and Meta button for 4 seconds, until its light blinks."
+        : left && !right ? "Hold Menu and Y on the left Touch Plus until its light blinks."
         : right && !left ? "Hold Meta and B on the right Touch Plus until its light blinks."
         : "Hold Menu and Y (left) or Meta and B (right) until the light blinks.";
     if (const auto left_s = optional<int>(pairing, "seconds_left")) text += " Stops in " + std::to_string(*left_s) + " s.";
@@ -269,7 +273,7 @@ struct Row {
         gtk_widget_set_visible(pair, pairable);
         toggle(widget, "nt-has-btn", pairable);
         toggle(side, "nt-down", !up);
-        set_text(side, hand == "left" ? "Left" : hand == "right" ? "Right" : "—");
+        set_text(side, hand == "left" ? "Left" : hand == "right" ? "Right" : hand == "stylus" ? "MX Ink" : "—");
         toggle(dot, "nt-pulse", pulse);
         color(dot, style);
         set_text(state, text);
@@ -288,7 +292,7 @@ struct Row {
 class Card {
     const bool quest;
     std::function<void(Json)> send;
-    Row rows[2]{Row(true), Row(false)};
+    Row rows[3]{Row(true), Row(false), Row(false)};  // the third is the MX Ink, on the Quest card
     GtkWidget* tag = label("", "nt-tag");
     GtkWidget* hint = label("", "nt-how", true);
     GtkWidget* button = gtk_button_new();
@@ -321,8 +325,10 @@ public:
             else if (!card.action.empty()) card.send({{"cmd", "use"}, {"pair", card.action}});
         }), this);
         for (auto& row : rows)
-            g_signal_connect(row.pair, "clicked", G_CALLBACK(+[](GtkButton*, gpointer data) {
-                static_cast<Card*>(data)->send({{"cmd", "pairing"}, {"action", "start"}});
+            g_signal_connect(row.pair, "clicked", G_CALLBACK(+[](GtkButton* button, gpointer data) {
+                auto& card = *static_cast<Card*>(data);
+                const bool pen = GTK_WIDGET(button) == card.rows[2].pair;
+                card.send({{"cmd", "pairing"}, {"action", "start"}, {"device", pen ? "stylus" : "touch"}});
             }), this);
     }
     void update(const Json& status) {
@@ -334,7 +340,12 @@ public:
         const auto pairing = status.value("pairing", Json::object());
         const bool pairing_now = pairing_active(pairing);
         const auto touch = status.value("quest", Json::array());
-        const bool any_paired = std::any_of(touch.begin(), touch.end(), [](const Json& item) { return truth(item, "paired"); });
+        const auto stylus = status.value("stylus", Json());
+        const bool has_stylus = stylus.is_object() && truth(stylus, "paired");
+        const bool stylus_live = has_stylus && truth(stylus, "connected");
+        const bool any_touch_paired =
+            std::any_of(touch.begin(), touch.end(), [](const Json& item) { return truth(item, "paired"); });
+        const bool any_paired = has_stylus || any_touch_paired;
         const char* tag_text = "Standby";
         const char* tag_color = "";
         std::string advice;
@@ -363,15 +374,20 @@ public:
         } else if (active) {
             tag_text = starting ? "Starting" : "Active";
             tag_color = starting ? "nt-wait-c" : palette;
-            const bool waiting = std::any_of(touch.begin(), touch.end(), [](const Json& item) {
-                return truth(item, "paired") && !truth(item, "connected");
+            const bool waiting = std::any_of(touch.begin(), touch.end(), [&](const Json& item) {
+                return truth(item, "paired") && !truth(item, "connected") && !(stylus_live && item.value("side", "") == "right");
             });
-            if (quest && waiting && pairing.value("state", "") == "done")
-                advice = "Waiting for newly paired controllers to connect.";
+            if (quest && pairing.value("state", "") == "done") {
+                if (pairing_stylus(pairing)) {
+                    if (has_stylus && !stylus_live) advice = "Press a button on the MX Ink to connect it.";
+                } else if (waiting) advice = "Waiting for newly paired controllers to connect.";
+            }
         } else if (mode == "auto") {
             action = quest ? "quest" : "frame";
-            if (quest && status.value("watching_quest", "") == "listening") advice = "Press a Touch Plus button to switch.";
-            if (quest && status.value("watching_quest", "") == "paused") advice = "Keep the Frames still, then press a Touch Plus button.";
+            if (quest && status.value("watching_quest", "") == "listening")
+                advice = any_touch_paired ? "Press a Touch Plus button to switch." : "Press a button on the MX Ink to switch.";
+            if (quest && status.value("watching_quest", "") == "paused")
+                advice = std::string("Keep the Frames still, then press ") + (any_touch_paired ? "a Touch Plus button." : "a button on the MX Ink.");
             if (!quest && truth(status, "watching_frame")) advice = "Press the Menu button on a Frame controller to switch.";
         } else {
             advice = quest ? "Off while Steam Frame only is selected." : "Off while Touch Plus only is selected.";
@@ -387,6 +403,7 @@ public:
         gtk_widget_set_visible(button, !action.empty());
 
         auto controllers = status.value(quest ? "quest" : "frame", Json::array());
+        if (quest && stylus.is_object()) controllers.push_back(stylus);
         if (!quest && controllers.empty())
             controllers = Json::array({{{"side", "left"}, {"unknown", true}}, {{"side", "right"}, {"unknown", true}}});
         for (size_t i = 0; i < std::size(rows); ++i) {
@@ -395,11 +412,13 @@ public:
             if (i >= controllers.size()) continue;
             const auto& item = controllers[i];
             const auto hand = item.value("side", "");
+            const bool pen = hand == "stylus";
             const auto just_paired = pairing.value("paired", Json::array());
             if (quest && pairing_now) {
                 if (pairing.value("side", Json()) == hand) row.update(item, "Pairing…", "nt-wait-c", true, true);
                 else if (truth(item, "paired") || std::find(just_paired.begin(), just_paired.end(), hand) != just_paired.end())
                     row.update(item, "Paired", palette, true);
+                else if (pen != pairing_stylus(pairing)) row.update(item, "Not paired", "nt-off-c");
                 else row.update(item, "Searching…", "nt-wait-c", false, true);
             } else if (quest && !truth(item, "paired")) row.update(item, "Not paired", "nt-off-c", false, false, {}, false, true);
             else if (truth(item, "unknown")) row.update(item, "Not found yet", "nt-off-c");
@@ -411,6 +430,10 @@ public:
                 if (const auto firmware = optional<std::string>(item, "firmware"))
                     text += " · v" + firmware->substr(0, firmware->rfind('.'));
                 row.update(item, text.c_str(), palette, true, false, charge, truth(item, "charging"));
+            } else if (hand == "right" && quest && active && stylus_live) {
+                row.update(item, "MX Ink in use", "nt-off-c");  // the stylus takes the right hand's place
+            } else if (pen && !starting && any_touch_paired) {
+                row.update(item, "Asleep", "nt-off-c");  // the Touch Plus works without it: nothing to wait for
             } else if (quest && active) {
                 row.update(item, starting ? "Starting…" : "Press a button to connect", "nt-wait-c", false, true);
             } else if (!quest && truth(item, "advertising")) {
@@ -631,12 +654,24 @@ class Window {
             const auto pairing = status.value("pairing", Json::object());
             const bool pairing_now = pairing_active(pairing);
             spinning = pairing_now || handover || (using_quest && status["radio"] != "quest");
-            heading = pairing_now ? "Pairing Touch Plus…" : handover ? "Switching to Touch Plus…" : spinning ? "Starting Touch Plus…"
-                : using_quest ? "Using Quest Touch Plus" : "Using Steam Frame controllers";
+            const auto touch = status.value("quest", Json::array());
+            const auto stylus = status.value("stylus", Json());
+            const bool only_stylus = stylus.is_object() && truth(stylus, "paired")
+                && std::none_of(touch.begin(), touch.end(), [](const Json& item) { return truth(item, "paired"); });
+            if (pairing_now) heading = pairing_stylus(pairing) ? "Pairing MX Ink…" : "Pairing Touch Plus…";
+            else if (handover) heading = only_stylus ? "Switching to MX Ink…" : "Switching to Touch Plus…";
+            else if (spinning) heading = only_stylus ? "Starting MX Ink…" : "Starting Touch Plus…";
+            else if (using_quest) heading = only_stylus ? "Using MX Ink" : "Using Quest Touch Plus";
+            else heading = "Using Steam Frame controllers";
             palette = spinning ? "nt-wait-c" : using_quest ? "nt-quest-c" : "nt-frame-c";
-            if (pairing.value("state", "") == "failed")
-                warnings.emplace_back("No Touch Plus was paired.",
-                    "Hold Menu and Y (left) or Meta and B (right) until the light blinks, then press Pair.");
+            if (pairing.value("state", "") == "failed") {
+                if (pairing_stylus(pairing))
+                    warnings.emplace_back("The MX Ink wasn’t paired.",
+                        "Press Pair, then hold its back button and Meta button for 4 seconds, until its light blinks.");
+                else
+                    warnings.emplace_back("No Touch Plus was paired.",
+                        "Hold Menu and Y (left) or Meta and B (right) until the light blinks, then press Pair.");
+            }
             if (!truth(status, "driver_report") && status["mode"] == "auto")
                 warnings.emplace_back("Automatic switching is paused.", "Restart SteamVR to turn it back on.");
             if (truth(status, "error") && using_quest)
@@ -680,7 +715,8 @@ public:
             return FALSE;
         }), this);
         gtk_window_set_title(GTK_WINDOW(window), "Nice Touch");
-        gtk_window_set_default_size(GTK_WINDOW(window), 1000, 600);
+        // Tall enough for three Quest rows, a two-line hint or a problem banner, and the mode row.
+        gtk_window_set_default_size(GTK_WINDOW(window), 1000, 690);
         gtk_widget_add_css_class(window, "nt");
         auto* body = box(20, GTK_ORIENTATION_VERTICAL);
         gtk_widget_set_margin_top(body, 28);
