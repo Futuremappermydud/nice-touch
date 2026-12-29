@@ -9,6 +9,7 @@ namespace nice_touch {
 // profile, synthetic compositor actions and generated render models only exist here.
 struct InputProfile {
     bool frame = false;
+    bool native_touch = false;
     bool thumbstick = false;
     std::string left_first = "/input/x", left_second = "/input/y";
     bool grip_click = false;
@@ -43,8 +44,12 @@ struct InputProfile {
         return result;
     }
 
-    const char *Type() const { return frame ? "frame_controller" : "nice_touch"; }
+    const char *Type() const {
+        if (native_touch) return "oculus_touch";
+        return frame ? "frame_controller" : "nice_touch";
+    }
     const char *Path() const {
+        if (native_touch) return "{oculus}/input/touch_profile.json";
         return frame ? "{frame_controller}/input/frame_controller_profile.json" : "{nice_touch}/input/touch_plus_profile.json";
     }
     std::string Face(bool right, bool first) const {

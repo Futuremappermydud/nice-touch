@@ -1,0 +1,14 @@
+[Unit]
+Description=Apply the Nice Touch Steam Link preference
+After=local-fs.target
+Before=systemd-user-sessions.service
+ConditionPathExists=/var/lib/nice-touch-link/choice
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /etc/nice-touch-link/patch.py
+TimeoutStartSec=15
+UMask=0022
+
+[Install]
+WantedBy=multi-user.target

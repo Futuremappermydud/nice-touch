@@ -8,6 +8,10 @@ main() (
         exit 1
     fi
 
+    if [[ -f /etc/nice-touch-link/patch.py ]]; then
+        echo "Remove the optional Steam Link helper first with sudo bash ~/.local/share/nice-touch/steamlink/setup.sh remove" >&2
+        exit 1
+    fi
     user_systemd=false
     if systemctl --user show-environment >/dev/null 2>&1; then
         user_systemd=true

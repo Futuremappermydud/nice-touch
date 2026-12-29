@@ -48,7 +48,12 @@ $(BUILD)/listen.elf: roy/listen.cpp roy/listen.ld Makefile | $(BUILD)
 	$(CLANGXX) $(FIRMWARE) -Oz -Wl,-T,roy/listen.ld $< -o $@
 $(BUILD)/stock-wake.elf: roy/stock_probe.c roy/stock_probe.ld Makefile | $(BUILD)
 	$(CLANG) $(FIRMWARE) -std=c11 -Os -fropi -Wl,-T,roy/stock_probe.ld $< -o $@
+# Optional Frame client patch. No Steam Link files are needed to build it.
+steamlink/touch.bin: steamlink/touch.S | $(BUILD)
+	$(CLANG) --target=aarch64-linux-gnu -c $< -o $(BUILD)/touch.o
+	objcopy -O binary --only-section=.text $(BUILD)/touch.o $@
 clean:
+	rm -f steamlink/touch.bin
 	rm -rf $(BUILD)
 	$(MAKE) -C steamvr clean
 

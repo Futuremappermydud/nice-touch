@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Stop the radio service, remove the app from Steam's list, and unregister the driver. Roy returns to its stock firmware.
 set -euo pipefail
+if [[ -f /etc/nice-touch-link/patch.py ]]; then
+    echo "Remove the optional Steam Link helper first with sudo bash ~/.local/share/nice-touch/steamlink/setup.sh remove" >&2
+    exit 1
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 if ! systemctl --user show-environment >/dev/null 2>&1; then
     export XDG_RUNTIME_DIR=/run/user/$EUID DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$EUID/bus

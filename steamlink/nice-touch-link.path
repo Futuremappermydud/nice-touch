@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch Nice Touch Steam Link preference
+
+[Path]
+PathChanged=/var/lib/nice-touch-link/choice
+
+[Install]
+WantedBy=multi-user.target
