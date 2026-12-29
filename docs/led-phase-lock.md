@@ -39,11 +39,11 @@ The gates in Elk, for reference:
 
 ### Keeping the configuration applied
 
-`app/stream.cpp` sends the ready write `0x09` on connection. It checks or writes the configured LED values about 200 ms later, then retries early once in case the first write was lost. It uses notification 11 to confirm the values from `--led-period/--led-ontime/--led-delay` (default `33333/75/-9`) and checks them once a second after confirmation. The controller keeps a written configuration across reconnects and loses it when it resets.
+`app/stream.cpp` sends the ready write `0x09` on connection. It checks or writes the configured LED values about 200 ms later, then retries early once in case the first write was lost. It uses notification 11 to confirm the values from `--led-period/--led-ontime/--led-delay` (default `auto/75/-9`, starting at 33,333 µs and following the measured exposure period) and checks them once a second after confirmation. The controller keeps a written configuration across reconnects and loses it when it resets.
 
 Clock acquisition uses 25 ms strobes until the first fit and 100 ms strobes thereafter. When the cameras are already streaming, the service gives the first fit up to 500 ms before accepting a controller. Roy can set phase directly before its first accept. After that it slews to protect the controller's time translator. Roy records the on-air beacon timestamp with each received packet so the host can decrypt connection requests during that slew.
 
-After controllers can connect, corrections larger than 100 µs move the pulse centre through register 0x28 on both controllers. This lets the LEDs follow a new exposure phase after the cameras pause or restart while the radio clock continues to follow slow drift. Phase lock uses the tracking cadence of 33,333 µs. Custom LED periods run without phase lock for diagnostics.
+After controllers can connect, corrections larger than 100 µs move the pulse centre through register 0x28 on both controllers. This lets the LEDs follow a new exposure phase after the cameras pause or restart while the radio clock continues to follow slow drift. Phase lock measures the camera period from the exposure times (`app/cadence.h`) and writes it as the LED period. It is normally 33,333 µs. A user's log (issue #4, 2026-12-14) showed 30,000 µs, probably XRService avoiding the flicker of 50 Hz lights; with the LED period fixed at 33,333 µs the phase moved by 10 ms on every update and never settled. Custom LED periods run without phase lock for diagnostics.
 
 The default on-time is the firmware maximum, 75 µs. That is twice the 37.2 µs exposure of the controller cameras, which gives the phase lock about ±19 µs of slack.
 

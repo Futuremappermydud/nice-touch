@@ -13,6 +13,11 @@ constexpr uint32_t secondary_offset = 0x5000;
 constexpr uint32_t frames = mailbox + 0x3740, ring = mailbox + 0x80;
 constexpr uint32_t downlink = mailbox + 0x4284;
 constexpr size_t frame_size = 104, frame_count = 8, imu_entry = 24, spi_tail = 32;
+constexpr uint32_t notifications = mailbox + 0x2480, controller_text = mailbox + 0x3a80;
+constexpr size_t notification_count = 48, notification_size = 36, text_chunks = 512;
+// Uplink transport frames: a bitmap of registers not to capture, a count, then the ring.
+constexpr uint32_t reply_ignore = mailbox + 0x42b4, reply_count = mailbox + 0x42d4, reply_ring = mailbox + 0x42d8;
+constexpr size_t reply_entries = 32, reply_entry = 44;
 constexpr size_t spi_padding = 256, spi_header = 8;
 
 sockaddr_in local_address(uint16_t port) {
@@ -343,7 +348,7 @@ std::optional<Frame> Host::poll(bool accept_connections) {
         if (data[71] & (1u << i)) input.update(ids[i], data, offsets[i]);
     return frame;
 }
-void Host::send_register(uint8_t reg, const Bytes& data, uint32_t repeat) {
+void Host::send_register(uint8_t reg, const Bytes& data, uint32_t repeat, bool read_register) {
     require(data.size() <= 32, "register payload too large");
     const fs::path path = "/tmp/nice-touch-downlink-seq";
     unsigned seq = 0;
@@ -351,7 +356,7 @@ void Host::send_register(uint8_t reg, const Bytes& data, uint32_t repeat) {
     atomic_write(path, std::to_string(seq), 0644);
     link.write_words(downlink + 4, {0});
     link.write_words(downlink, {offset ? 8u : 2u, 0, static_cast<uint32_t>(data.size())});
-    Bytes payload{reg, static_cast<uint8_t>(seq), 0, 0};
+    Bytes payload{reg, static_cast<uint8_t>(seq | (read_register ? 0x10 : 0)), 0, 0};
     payload.insert(payload.end(), data.begin(), data.end());
     payload.resize((payload.size() + 3) & ~size_t(3), 0);
     std::vector<uint32_t> words;
@@ -359,10 +364,56 @@ void Host::send_register(uint8_t reg, const Bytes& data, uint32_t repeat) {
     link.write_words(downlink + 12, words);
     link.write_words(downlink + 4, {repeat});
 }
+void Host::read_register(uint8_t reg) {
+    // Every uplink is a transport frame, so without the filter the ring turns over in 64 ms.
+    std::vector<uint32_t> ignore(8, 0xffffffff);
+    ignore[reg / 32] &= ~(1u << (reg % 32));
+    link.write_words(reply_ignore + offset, ignore);
+    reply_index = link.word(reply_count + offset);
+    send_register(reg, {}, 16, true);
+}
+std::vector<Bytes> Host::replies() {
+    const auto count = link.word(reply_count + offset);
+    if (count - reply_index > reply_entries) reply_index = count - reply_entries;
+    std::vector<Bytes> result;
+    for (; reply_index != count; ++reply_index) {
+        const auto entry = link.bytes(reply_ring + offset + (reply_index % reply_entries) * reply_entry, reply_entry);
+        const auto size = std::min<size_t>(entry[4], reply_entry - 5);
+        result.emplace_back(entry.begin() + 5, entry.begin() + 5 + size);
+    }
+    return result;
+}
+void Host::stop_replies() { link.write_words(reply_ignore + offset, std::vector<uint32_t>(8, 0)); }
 bool Host::downlink_busy() { return link.word(downlink + 4) != 0; }
 std::pair<uint32_t, Bytes> Host::notification(uint8_t id) {
-    const auto data = link.bytes(mailbox + offset + 0x2480 + id * 36, 36);
+    const auto data = link.bytes(notifications + offset + id * notification_size, notification_size);
     return {read<uint32_t>(data), Bytes(data.begin() + 12, data.begin() + 12 + std::min<int>(data[8], 24))};
+}
+std::string Host::message_summary() {
+    const auto data = link.bytes(notifications + offset, notification_count * notification_size);
+    std::string result;
+    for (size_t id = 0; id < notification_count; ++id) {
+        const auto at = data.begin() + id * notification_size;
+        const auto count = read<uint32_t>(data, id * notification_size);
+        if (!count) continue;
+        const int size = at[8];
+        result += (result.empty() ? "" : ", ") + std::to_string(id) + ":" + std::to_string(size) + " x " + std::to_string(count)
+            + " = " + hex(Bytes(at + 12, at + 12 + std::min(size, 24)));
+    }
+    return result.empty() ? "none" : result;
+}
+// The newest text the controller firmware logged: a ring of chunks, each a header byte and three characters.
+std::string Host::controller_log() {
+    const auto data = link.bytes(controller_text + offset, 4 + text_chunks * 4);
+    const auto count = read<uint32_t>(data);
+    std::string result;
+    for (uint32_t i = count - std::min<uint32_t>(count, text_chunks); i != count; ++i) {
+        for (size_t k = 1; k < 4; ++k) {
+            const char c = data[4 + (i % text_chunks) * 4 + k];
+            if (c == '\n' || (c >= ' ' && c <= '~')) result += c;
+        }
+    }
+    return result;
 }
 void Host::adjust(int microseconds) {
     timestamp_shift = microseconds;

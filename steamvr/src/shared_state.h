@@ -93,4 +93,20 @@ static_assert(offsetof(SharedState, proximity) == 132);
 static_assert(offsetof(SharedState, imu) == 144);
 static_assert(sizeof(SharedState) == 144 + 40 * kImuRing);
 
+constexpr double kStaleSeconds = 0.5;
+
+// The controller is on the radio and the service is publishing it. This doesn't depend on
+// IMU samples: a controller that sends none still has working buttons (issue #4).
+inline bool LinkLive(const SharedState &state, double now) {
+    return (state.flags & kConnected) && now - state.heartbeat < kStaleSeconds;
+}
+// IMU samples are arriving, so the orientation can be used.
+inline bool ImuLive(const SharedState &state, double now) {
+    return LinkLive(state, now) && now - state.sample_time < kStaleSeconds;
+}
+// When the inputs were read: with the newest IMU sample, or at the last publish without one.
+inline double InputTime(const SharedState &state, double now) {
+    return ImuLive(state, now) ? state.sample_time : state.heartbeat;
+}
+
 }  // namespace nice_touch

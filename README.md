@@ -4,6 +4,8 @@ Use Quest 3 Touch Plus controllers with the Steam Frame, and switch between them
 
 Nice Touch runs on the Frame and connects your Touch Plus controllers through the Frame's built-in controller radio. You don't need a dongle. In SteamVR the controllers appear as Oculus Touch controllers, so games with Touch bindings work. The Frame's cameras track them.
 
+For PC streaming, see the [optional Steam Link input patch](steamlink/README.md). It is disabled by default and requires no administrator privileges.
+
 ## Requirements
 
 - A Steam Frame with SteamVR
@@ -51,6 +53,24 @@ The Nice Touch app shows which pair is in use, whether each hand is connected, a
 - Hand skeletal input isn't supported yet, so games use their own hand poses.
 
 If the controllers' lights are hidden from the cameras, for example when the controllers touch, tracking falls back to the controllers' motion sensors until the cameras see them again.
+
+### Steam Link and camera tracking
+
+If the PC loses controller tracking or you see two dashboards while streaming, try the experimental [Steam Link mode](docs/steamvr-driver.md#steam-link). Run `~/.local/share/nice-touch/build/nice-touch-ctl steam-link on` and restart SteamVR. Use `off` to restore normal Touch bindings.
+
+### Optional extended-volume tracking (experimental)
+
+When the LEDs face away, the [EVPR worker](docs/evpr.md#trying-extended-volume-tracking-on-the-frame) can use camera images to estimate controller motion. It can also move a hand incorrectly. It stays off unless you enable it.
+
+To install Nice Touch and extract the model in one step, supply your own **full Quest 3 firmware ZIP** on the Frame:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Futuremappermydud/nice-touch/1.2.0/install.sh | bash -s -- 1.2.0 --firmware-zip "$HOME/Downloads/quest-3-update.zip"
+```
+
+You can replace the file path with a quoted direct HTTPS link. For a firmware archive that lists updates on a `Quest_3_firmware` page, replace `--firmware-zip "…"` with `--firmware 'https://your-archive.example/'`. The installer uses Python 3, checks the extracted model on the CPU and keeps it in your user state directory across updates. The installer never uploads your firmware.
+
+Already installed this version? [Install just the model](docs/evpr.md#install-or-upgrade) without downloading Nice Touch again. You still need a Quest 3 camera calibration and access to the Frame’s tracking cameras. Follow the [calibration and replay checks](docs/evpr.md#calibrate-and-test) before enabling the service. Hexecutor is optional.
 
 ## Updating
 

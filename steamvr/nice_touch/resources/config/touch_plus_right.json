@@ -1,6 +1,6 @@
 {
   "device_class": "controller",
-  "device_serial_number": "e1355ffc7e3c1122",
+  "device_serial_number": "@SERIAL@",
   "head": {
     "plus_x": [
       1,

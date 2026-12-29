@@ -7,7 +7,9 @@
 namespace nt {
 class PhaseLock {
     Host& host;
-    int period, base_delay, adjustment = 0;
+    const bool enabled;
+    int base_delay, adjustment = 0;
+    std::optional<double> cadence;
     Fd gpio;
     const nice_touch::ExposureRing* exposure = nullptr;
     std::deque<std::array<double, 3>> samples;
@@ -18,13 +20,14 @@ class PhaseLock {
     double deadline;
     unsigned lost = 0;
     bool locked = false, released = false;
+    void measure();
     bool line_ready();
     void line_set(bool on);
     void sync(double time);
     void refit();
     std::optional<nice_touch::ExposureEntry> latest();
 public:
-    int delay;
+    int period, delay;
     PhaseLock(Host& host, int period, int delay);
     ~PhaseLock();
     void step();
