@@ -577,6 +577,7 @@ class Service {
             radio.discover();
             std::set<uint64_t> known_ids;
             std::map<uint64_t, int> attempts;
+            std::set<uint64_t> heard;
             for (const auto& side : {"left", "right"}) {
                 try { if (fs::exists(bond_path(side))) known_ids.insert(load_bond(bond_path(side)).id); }
                 catch (const std::exception&) {}
@@ -587,6 +588,8 @@ class Service {
                 pairing_tick();
                 std::optional<Advert> found;
                 for (const auto& advert : radio.adverts()) {
+                    if (heard.insert(advert.id).second)
+                        log("pairing: heard " + hex(advert.id, 16) + " type " + hex(advert.type, 8));
                     // The user says which kind is pairing; a Touch Plus never pairs as the stylus.
                     const bool done = pen ? advert.touch_plus()
                         : std::find(pairing.paired.begin(), pairing.paired.end(), advert.side()) != pairing.paired.end();
