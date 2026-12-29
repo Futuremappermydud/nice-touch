@@ -17,13 +17,17 @@ import argparse
 import bz2
 from contextlib import contextmanager
 import hashlib
+from html.parser import HTMLParser
+import http.client
 import json
 import lzma
 import os
+import re
 import struct
 import sys
 import tempfile
 import urllib.parse
+import urllib.error
 import urllib.request
 import zlib
 from pathlib import Path
@@ -40,10 +44,94 @@ KNOWN = {
 }
 DEFAULT_OUT = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "nice-touch/quest-models"
 USER_AGENT = "nice-touch-quest-models/1"
+TESTED_BUILDS = ("53145330037100520", "52433670036000520")
 
 
 class Failure(Exception):
     pass
+
+
+def https_url(url):
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None:
+        raise Failure("expected an HTTPS firmware URL without embedded credentials")
+    return parsed
+
+
+class SecureRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if req.type == "https":
+            https_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch(request, timeout):
+    if request.type == "https":
+        https_url(request.full_url)
+    return urllib.request.build_opener(SecureRedirect).open(request, timeout=timeout)
+
+
+class FirmwareLinks(HTMLParser):
+    """Quest 3 archive links can identify the build by ZIP filename or link text."""
+
+    def __init__(self, page):
+        super().__init__()
+        self.page = page
+        self.builds = {}
+        self.href = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            self.href = dict(attrs).get("href")
+            self.label = ""
+
+    def handle_data(self, data):
+        if self.href:
+            self.label += data
+
+    def handle_endtag(self, tag):
+        if tag != "a" or not self.href:
+            return
+        url = urllib.parse.urljoin(self.page, self.href)
+        self.href = None
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None:
+            return
+        filename = urllib.parse.unquote(parsed.path.rpartition("/")[2])
+        match = re.fullmatch(r"(?:q3_)?([0-9]{10,20})\.zip", filename, re.I)
+        if not match and not filename.lower().endswith(".zip"):
+            match = re.fullmatch(r"([0-9]{10,20})", self.label.strip())
+        if match:
+            self.builds.setdefault(match[1], url)
+
+    def select(self):
+        if not self.builds:
+            raise Failure("no HTTPS Quest 3 builds found on Quest_3_firmware. Try a direct ZIP instead")
+        build = next((b for b in TESTED_BUILDS if b in self.builds), None)
+        if not build:
+            build = max(self.builds, key=int)
+            print("No tested build listed. Trying the newest listed build.", flush=True)
+        print(f"Selected Quest 3 build {build}", flush=True)
+        return self.builds[build]
+
+
+def archive_update(base):
+    parts = https_url(base)
+    path = parts.path.rstrip("/")
+    if path.lower().endswith(".zip"):
+        return base
+    if not path.endswith("/Quest_3_firmware"):
+        path += "/Quest_3_firmware"
+    page = parts._replace(path=path, fragment="").geturl()
+    request = urllib.request.Request(page, headers={"User-Agent": USER_AGENT})
+    with fetch(request, timeout=60) as reply:
+        links = FirmwareLinks(reply.geturl())
+        data = reply.read(4 * 1024 * 1024 + 1)
+        if len(data) > 4 * 1024 * 1024:
+            raise Failure("firmware index too large. Use a direct ZIP instead")
+        links.feed(data.decode("utf-8", "replace"))
+        links.close()
+    return links.select()
 
 
 # ---------------------------------------------------------------- byte sources
@@ -69,7 +157,14 @@ class RangeUrl:
 
     @classmethod
     def open(cls, url):
-        with urllib.request.urlopen(cls.request(url, 0, 0), timeout=60) as reply:
+        try:
+            probe = fetch(cls.request(url, 0, 0), timeout=60)
+        except urllib.error.HTTPError as error:
+            if error.code not in (400, 416):
+                raise
+            error.close()
+            return None
+        with probe as reply:
             if reply.status != 206:
                 return None
             total = reply.headers.get("Content-Range", "").rpartition("/")[2]
@@ -84,7 +179,7 @@ class RangeUrl:
             return b""
         for attempt in range(4):
             try:
-                with urllib.request.urlopen(self.request(self.url, offset, offset + count - 1), timeout=120) as reply:
+                with fetch(self.request(self.url, offset, offset + count - 1), timeout=120) as reply:
                     requested = f"bytes {offset}-{offset + count - 1}/{self.size}"
                     if reply.status != 206 or reply.headers.get("Content-Range") != requested:
                         continue
@@ -104,7 +199,7 @@ def download(url, folder):
     handle, path = tempfile.mkstemp(prefix=".update-", suffix=".zip", dir=folder)
     done = 0
     try:
-        with os.fdopen(handle, "wb") as out, urllib.request.urlopen(request, timeout=120) as reply:
+        with os.fdopen(handle, "wb") as out, fetch(request, timeout=120) as reply:
             total = int(reply.headers.get("Content-Length") or 0)
             while chunk := reply.read(1 << 20):
                 out.write(chunk)
@@ -497,11 +592,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], epilog=__doc__.split("\n\n", 1)[1],
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("update", help="Quest 3 OTA update: a full update zip, its payload.bin or an ODM image, as a path or URL")
+    parser.add_argument("--archive", action="store_true", help="resolve a firmware archive HTTPS base URL via Quest_3_firmware")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help=f"where to write the models (default {DEFAULT_OUT})")
     args = parser.parse_args()
     try:
-        extract(args.update, args.out.expanduser())
-    except (Failure, OSError, lzma.LZMAError, ValueError, struct.error, IndexError, zlib.error) as error:
+        update = archive_update(args.update) if args.archive else args.update
+        extract(update, args.out.expanduser())
+    except (Failure, OSError, http.client.HTTPException, lzma.LZMAError, ValueError, struct.error, IndexError, zlib.error) as error:
         parser.exit(1, f"error: {error}\n")
 
 

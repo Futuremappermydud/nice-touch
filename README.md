@@ -60,7 +60,15 @@ If the PC loses controller tracking or you see two dashboards while streaming, t
 
 When the LEDs face away, the [EVPR worker](docs/evpr.md#trying-extended-volume-tracking-on-the-frame) can use camera images to estimate controller motion. It can also move a hand incorrectly. It stays off unless you enable it.
 
-An upgrade installs the tools and preserves your pairings. To try EVPR, you also need a full Quest 3 update ZIP, your own Quest 3 camera calibration, and access to the Frame’s tracking cameras. Follow the [setup and replay checks](docs/evpr.md#trying-extended-volume-tracking-on-the-frame) before enabling the service. The model is extracted locally and stays in your user state directory across updates.
+To install Nice Touch and extract the model in one step, supply your own **full Quest 3 firmware ZIP** on the Frame. For this prerelease, use the versioned installer after the release is published.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Futuremappermydud/nice-touch/1.2.0-rc.2/install.sh | bash -s -- 1.2.0-rc.2 --firmware-zip "$HOME/Downloads/quest-3-update.zip"
+```
+
+You can replace the file path with a quoted direct HTTPS link. For a firmware archive that lists updates on a `Quest_3_firmware` page, replace `--firmware-zip "…"` with `--firmware 'https://your-archive.example/'`. The installer uses Python 3, checks the extracted model on the CPU and keeps it in your user state directory across updates. The installer never uploads your firmware.
+
+Already installed this version? [Install just the model](docs/evpr.md#install-or-upgrade) without downloading Nice Touch again. You still need a Quest 3 camera calibration and access to the Frame’s tracking cameras. Follow the [calibration and replay checks](docs/evpr.md#calibrate-and-test) before enabling the service. Hexecutor is optional.
 
 ## Updating
 

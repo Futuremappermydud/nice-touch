@@ -119,6 +119,8 @@ The extended-volume pose regression model (EVPR, `ruby/extended_volume_pose_regr
 
 ### Getting the model from your own Quest update
 
+For the Frame installer, see [local and HTTPS firmware options](evpr.md#install-or-upgrade). The following commands are for developers using the extractor directly.
+
 Nice Touch doesn't include Meta's model. [`quest/quest_models.py`](../quest/quest_models.py) copies it out of a Quest 3 OTA update that you supply, as UmeFrame does for hand tracking. It accepts a full update zip, the zip's `payload.bin` or an ODM image, as a file or an HTTP(S) URL:
 
 ```bash

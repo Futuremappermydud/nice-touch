@@ -17,6 +17,13 @@ if find . \( -name '*.ptl' -o -name '*.pgm' -o -name '*.bond.json' -o -name '*.m
     echo 'Private data in release archive' >&2
     exit 1
 fi
+bash install.sh --help | grep -q -- '--firmware-zip'
+for args in '--firmware' '--firmware-zip http://example.org/test.zip' '--models-only' '--firmware https://example.org --firmware-zip /tmp/file'; do
+    read -ra options <<< "$args"
+    status=0
+    bash install.sh "${options[@]}" >/dev/null 2>&1 || status=$?
+    [[ $status == 2 ]]
+done
 python3 -m quest.quest_models --help >/dev/null
 python3 tracking/evpr_replay.py replay --help >/dev/null
 build/nice-touch-ctl steam-link on

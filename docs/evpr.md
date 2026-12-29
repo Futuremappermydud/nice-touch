@@ -19,16 +19,24 @@ This is an opt-in fallback for [issue #9](https://github.com/Futuremappermydud/n
 
 Use the installer for a release that includes EVPR and restart SteamVR. For a prerelease, use the version-specific command in its release notes. An upgrade installs the tools and the disabled service. Existing pairings, the model and the map live outside the installation and survive updates. An already enabled worker stays enabled.
 
-From a terminal on the Frame, replace the ZIP path with your own full Quest 3 update. This reads the file without flashing anything. A headset calibration is separate and is **not** in the update.
+Use the [single-command installer](../README.md#optional-extended-volume-tracking-experimental) to upgrade and extract the model together. On a Frame that already has this version, run **one** of the commands below as your regular user. Substitute your own path or trusted HTTPS URL.
 
 ```bash
-cd ~/.local/share/nice-touch
-python3 -m quest.quest_models "$HOME/Downloads/quest-3-update.zip"
-model="$HOME/.local/state/nice-touch/quest-models/extended_volume_pose_regression/model.ptl"
-build/evpr-run "$model" --bench 3
+# Local full Quest 3 update
+bash ~/.local/share/nice-touch/install.sh --models-only --firmware-zip "$HOME/Downloads/quest-3-update.zip"
+
+# Direct download, including signed URLs
+bash ~/.local/share/nice-touch/install.sh --models-only --firmware-zip 'https://example.org/q3_53145330037100520.zip'
+
+# Archive base address, as in UmeFrame
+bash ~/.local/share/nice-touch/install.sh --models-only --firmware 'https://your-archive.example/'
 ```
 
-The service uses that exact path. If you set `XDG_STATE_HOME` to a different location, pass `--out "$HOME/.local/state/nice-touch/quest-models"` to the extractor. If you cannot get your own calibration, or the Frame denies camera access, leave the worker off. Normal tracking still works.
+The installer looks for links on the archive’s `Quest_3_firmware` page. It prefers builds `53145330037100520` and `52433670036000520`, then tries the newest numbered build listed. Use a direct ZIP to choose a specific build. HTTPS range requests fetch only the needed blocks when possible. Otherwise allow space for a temporary copy of the full update. No archive is built in. Do not share signed URLs or the extracted model.
+
+Extraction needs Python 3 and does not flash firmware. The installer runs a CPU inference before replacing the model at `~/.local/state/nice-touch/quest-models/extended_volume_pose_regression/model.ptl`. If the service is already running, restart it to load the replacement. The model test checks that it runs. It cannot verify tracking accuracy.
+
+Your headset calibration is separate from the firmware. If you cannot get your own calibration or the Frame denies camera access, leave the worker off. Normal tracking still works.
 
 ### Calibrate and test
 
@@ -135,6 +143,16 @@ The timing figures above and the Frame benchmarks below predate the correction t
 
 ## On the Frame's CDSP
 
+**Hexecutor is optional.** The [public Hexecutor releases](https://github.com/Futuremappermydud/hexecutor-frame/releases) have no guest bundle at the time of this test. Use the CPU until a compatible guest release is available. The old kernel-module installer does not provide this guest mode. Nice Touch does not install system services or kernel modules for Hexecutor.
+
+After the [Hexecutor guest installer](https://github.com/Futuremappermydud/hexecutor-frame) and a compatible release are published, run the following on the Frame. For a test release, append `-s -- --prerelease` after `bash`. This is a separate system installation and can prompt for your sudo password.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Futuremappermydud/hexecutor-frame/monorepo/hexecutor/install.sh | bash
+```
+
+When a compatible broker is installed, check `systemctl status hexecutord.service`, then restart the enabled worker with `systemctl --user restart nice-touch-evpr.service`. Verify the selected backend with `journalctl --user -u nice-touch-evpr.service -b`.
+
 Hexecutor, from frame-spatial-runtime, runs static graphs in its HXFG format on the Frame's CDSP. Its daemon, `hexecutord`, shares the DSP between programs over a Unix socket (`HXB1` protocol). `evpr-run` and `evpr-capture` speak `HXB1` directly (`evpr/npu.cpp`), with **no compile-time SDK dependency and no extra build flags**.
 
 When `evpr-capture --live` starts (including via `nice-touch-evpr.service`), it checks `HEXECUTORD_SOCKET` and `/run/hexecutor/hexecutord.sock`. If `hexecutord` is running, it negotiates the mode automatically via `HELLO` + `STATUS` and falls back cleanly to 4-thread CPU if the daemon is absent or disconnects:
@@ -147,8 +165,6 @@ When `evpr-capture --live` starts (including via `nice-touch-evpr.service`), it 
 hexecutord --socket /tmp/hexecutor.sock --reference --guest
 build/evpr-run MODEL.ptl G0.pgm G1.pgm C0.pgm C1.pgm --npu /tmp/hexecutor.sock
 
-# On the Frame, install hexecutord in guest mode (no kernel module needed):
-#   get.sh --guest   -> listens at /run/hexecutor/hexecutord.sock
 # nice-touch-evpr.service picks it up automatically; pass --npu cpu to force CPU.
 ```
 
