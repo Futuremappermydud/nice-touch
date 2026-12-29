@@ -807,6 +807,14 @@ static void publish(volatile struct mailbox *endpoint, struct fusion *fusion, ui
         endpoint->tl_count = index + 1;
     }
     unsigned offset = 3;
+    // Some Touch Plus uplinks have four extra bytes before the first full
+    // IMU report. Prefer a valid normal chunk even if its data contains
+    // the same marker. Decide before publishing any notifications.
+    if (length >= 7 + 2 + IMU_SAMPLE && (payload[2] & 0x40)) {
+        const unsigned size = (payload[3] >> 5) | (unsigned)(payload[4] & 7) << 3;
+        const bool normal = (payload[4] & 0x80) && 5 + size <= length;
+        if (!normal && payload[7] == 0x41 && payload[8] == 0x82) offset = 7;
+    }
     while (offset + 2 <= length) {
         uint8_t first = payload[offset];
         uint8_t second = payload[offset + 1];
