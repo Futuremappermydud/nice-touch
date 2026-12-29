@@ -31,6 +31,16 @@ You pair each Touch Plus once.
 
 Your Steam Frame controllers disconnect while pairing runs and come back when it ends. A newly paired Touch Plus reboots before making its first connection.
 
+### MX Ink stylus
+
+The Logitech MX Ink works as your right hand, with or without Touch Plus controllers.
+
+1. In **Nice Touch**, press **Pair** next to **MX Ink**.
+2. Hold the stylus's **back button** and **Meta** button for 4 seconds, until its light blinks.
+3. Keep it close until the app shows it's paired.
+
+While the stylus is awake it takes the right Touch Plus's place. When it goes to sleep, the right Touch Plus can connect again. Press the tip for trigger, squeeze the side for grip, and use the front and back buttons for A and B. Apps with their own MX Ink support need [an optional OpenXR layer](docs/mx-ink.md#openxr-layer).
+
 ## Switching controllers
 
 The Frame's radio serves one pair of controllers at a time: either the Steam Frame controllers or the Touch Plus. In **Automatic** mode, Nice Touch switches to whichever pair you wake:

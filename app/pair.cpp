@@ -29,12 +29,13 @@ int main(int argc, char** argv) {
             const double deadline = now() + seconds_option(argv[2], 90);
             Pairing radio([] { return bool(interrupted); });
             radio.discover();
-            log("Listening for Touch Plus controllers in pairing mode");
+            log("Listening for controllers in pairing mode");
             std::set<uint64_t> seen;
             while (!interrupted && now() < deadline) {
                 for (const auto& advert : radio.adverts())
                     if (seen.insert(advert.id).second)
-                        std::cout << hex(advert.id, 16) << ' ' << advert.side() << " type " << hex(advert.type, 8) << std::endl;
+                        std::cout << hex(advert.id, 16) << ' '
+                                  << (advert.touch_plus() ? advert.side() : "not a known Touch Plus,") << " type " << hex(advert.type, 8) << std::endl;
                 sleep(.2);
             }
             return 0;

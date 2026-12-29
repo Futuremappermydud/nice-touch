@@ -22,6 +22,7 @@ main() (
     fi
     rm -f "$units/nice-touch.service" "$units/nice-touch-ui.service" "$units/nice-touch-evpr.service" "$units"/*.wants/nice-touch{,-ui,-evpr}.service
     rm -f "$HOME/.local/share/applications/nice-touch.desktop"
+    rm -f "$HOME/.local/share/openxr/1/api_layers/implicit.d/XrApiLayer_nicetouch_mx_ink.json"
     if $user_systemd; then
         systemctl --user daemon-reload 2>/dev/null || true
     fi

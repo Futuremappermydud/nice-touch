@@ -78,7 +78,15 @@ Fd instance_lock() {
 double rounded(double value) { return std::nearbyint(value * 1000) / 1000; }
 // Picks the bonds to host from what is paired now. Without --bond the service also runs with no bond
 // at all, so the app can pair the first controller; a lone left controller is hosted on its own.
-std::optional<Options> paired(Options args) {
+// Without a right Touch Plus, a paired stylus is the right hand for good (unless with_stylus is off).
+std::optional<Options> paired(Options args, bool with_stylus) {
+    if (with_stylus && !args.custom_bond && !args.secondary && !args.custom_state && args.hand == "right"
+        && !fs::exists(right_bond) && fs::exists(stylus_bond)) {
+        args.bond = stylus_bond;
+        args.state = stylus_state;
+        if (fs::exists(left_bond)) args.secondary = left_bond;
+        return args;
+    }
     if (!args.custom_bond && !args.secondary && !args.custom_state && args.hand == "right"
         && !fs::exists(right_bond) && fs::exists(left_bond)) {
         args.bond = left_bond;
@@ -90,11 +98,12 @@ std::optional<Options> paired(Options args) {
         args.secondary = left_bond;
     return args;
 }
-fs::path bond_path(const std::string& side) { return side == "left" ? left_bond : right_bond; }
+fs::path bond_path(const std::string& side) { return side == "stylus" ? stylus_bond : side == "left" ? left_bond : right_bond; }
 
 struct PairingState {
     std::string state = "off";  // off, searching, pairing, done, failed, cancelled
-    std::string side;           // the hand being paired right now
+    std::string device = "touch";  // what this session pairs: touch (either hand) or stylus
+    std::string side;           // left, right or stylus: the one being paired right now
     std::vector<std::string> paired;
     double deadline = 0, finished = 0;
     bool active() const { return state == "searching" || state == "pairing"; }
@@ -113,6 +122,8 @@ class Service {
     csid_vc::Watcher csid_vc_watcher;
     std::unique_ptr<Publisher> primary, left;
     // The MX Ink stylus swaps in for the right Touch Plus (one right hand at a time, like Quest).
+    // With no right Touch Plus paired there is nothing to swap: the stylus is `bond`, publishes
+    // through `primary`, and stylus_out stays empty.
     std::optional<Bond> stylus;
     std::unique_ptr<Publisher> stylus_out;
     bool stylus_primary = false;
@@ -135,14 +146,20 @@ class Service {
     }
     Json status(double time) const {
         Json quest = Json::array(), frame = Json::array(), events = Json::array();
-        for (const std::string side : {"left", "right"}) {
-            const Bond* paired = side == args.hand && bond ? &*bond : side == "left" && secondary ? &*secondary : nullptr;
+        Json pen;
+        const bool stylus_only = stylus && !stylus_out;
+        for (const std::string side : {"left", "right", "stylus"}) {
+            const Bond* paired = side == "stylus" ? (stylus ? &*stylus : nullptr)
+                : side == args.hand && bond && !stylus_only ? &*bond
+                : side == "left" && secondary ? &*secondary : nullptr;
             const auto it = std::find_if(streams.begin(), streams.end(), [&](const auto& stream) { return stream.side == side; });
             const bool live = it != streams.end() && it->connected;
-            quest.push_back({{"side", side}, {"paired", paired != nullptr}, {"id", paired ? Json(paired->serial) : Json()},
-                             {"connected", live}, {"battery", live ? nullable(it->host.input.battery) : Json()},
-                             {"firmware", live ? nullable(it->firmware) : Json()},
-                             {"link", live && it->quality ? Json(rounded(*it->quality)) : Json()}});
+            Json entry{{"side", side}, {"paired", paired != nullptr}, {"id", paired ? Json(paired->serial) : Json()},
+                       {"connected", live}, {"battery", live ? nullable(it->host.input.battery) : Json()},
+                       {"firmware", live ? nullable(it->firmware) : Json()},
+                       {"link", live && it->quality ? Json(rounded(*it->quality)) : Json()}};
+            if (side == "stylus") pen = std::move(entry);
+            else quest.push_back(std::move(entry));
         }
         auto add_frame = [&](const std::string& serial, const FrameController& value) {
             frame.push_back({{"serial", serial}, {"side", value.role}, {"connected", value.connected && modes.owner == "frame"},
@@ -166,10 +183,10 @@ class Service {
                 {"watching_frame", !scanning.empty() && modes.mode == "auto"},
                 {"watching_quest", modes.owner == "frame" && modes.mode == "auto" ? probe_state : "off"},
                 {"probe_period_ms", period ? Json(*period / 1000) : Json()}, {"probe_error", probe_error},
-                {"pairing", {{"state", pairing.state}, {"side", pairing.side.empty() ? Json() : Json(pairing.side)},
+                {"pairing", {{"state", pairing.state}, {"device", pairing.device}, {"side", pairing.side.empty() ? Json() : Json(pairing.side)},
                              {"paired", pairing.paired},
                              {"seconds_left", pairing.active() ? Json(int(std::ceil(std::max(0.0, pairing.deadline - time)))) : Json()}}},
-                {"frame", frame}, {"quest", quest}, {"events", events}};
+                {"frame", frame}, {"quest", quest}, {"stylus", pen}, {"events", events}};
     }
     void commands(double time) {
         for (const auto& command : control.drain()) {
@@ -184,6 +201,7 @@ class Service {
                     pair_requested = true;
                     pairing = {};
                     pairing.state = "searching";
+                    pairing.device = command.value("device", "touch");
                     pairing.deadline = time + 60;
                     log("pairing requested");
                 } else if (action == "cancel" && pairing.active()) {
@@ -273,9 +291,8 @@ class Service {
         streams.reserve(2);
         // One right hand at a time: whichever of the right Touch Plus and the stylus isn't hosted
         // reads disconnected, so SteamVR never sees two right hands.
-        if (use_stylus) primary->disconnect();
-        else if (stylus_out) stylus_out->disconnect();
-        streams.emplace_back(host, use_stylus ? *stylus_out : *primary, args.leds, use_stylus ? "stylus" : args.hand);
+        if (stylus_out) (use_stylus ? primary : stylus_out)->disconnect();
+        streams.emplace_back(host, use_stylus && stylus_out ? *stylus_out : *primary, args.leds, use_stylus ? "stylus" : args.hand);
         if (host.second && left) streams.emplace_back(*host.second, *left, args.leds, "left");
         struct Clear {
             Service& service;
@@ -311,7 +328,7 @@ class Service {
                 next_summary += 60;
                 for (const auto& stream : streams) log(stream.side + ": " + stream.host.summary());
             }
-            if (stylus && time >= next_swap && time - started >= 3) {
+            if (stylus_out && time >= next_swap && time - started >= 3) {
                 next_swap = time + .1;
                 // Like Quest: the stylus holds the right-hand slot whenever it's awake, and the right
                 // Touch Plus takes it back once the stylus sleeps. An unhosted MX Ink knocks every ~2 s
@@ -441,6 +458,22 @@ class Service {
             }
         }
     }
+    bool load_selected(const Options& selected) {
+        try {
+            auto first = load_bond(selected.bond);
+            auto second = selected.secondary ? std::optional<Bond>(load_bond(*selected.secondary)) : std::nullopt;
+            require(!second || (second->host == first.host && second->network == first.network && second->id != first.id),
+                    "dual controllers require distinct IDs on the same Pulsar network");
+            args = selected;
+            bond = std::move(first);
+            secondary = std::move(second);
+            return true;
+        } catch (const std::exception& error) {
+            if (requested.custom_bond || requested.secondary) throw;
+            log("cannot use the saved pairing: " + std::string(error.what()));
+            return false;
+        }
+    }
     void load_bonds() {
         primary.reset();
         left.reset();
@@ -451,29 +484,24 @@ class Service {
         stylus_primary = false;
         args = requested;
         modes.quest_paired = false;
-        const auto selected = paired(requested);
-        if (!selected) {
-            log("no Touch Plus paired yet");
-            return;
-        }
-        try {
-            auto first = load_bond(selected->bond);
-            auto second = selected->secondary ? std::optional<Bond>(load_bond(*selected->secondary)) : std::nullopt;
-            require(!second || (second->host == first.host && second->network == first.network && second->id != first.id),
-                    "dual controllers require distinct IDs on the same Pulsar network");
-            args = *selected;
-            bond = std::move(first);
-            secondary = std::move(second);
-        } catch (const std::exception& error) {
-            if (requested.custom_bond || requested.secondary) throw;
-            log("cannot use the saved pairing: " + std::string(error.what()));
-            return;
+        // An unusable stylus pairing mustn't take the left Touch Plus down with it: try again without.
+        for (const bool with_stylus : {true, false}) {
+            const auto selected = paired(requested, with_stylus);
+            if (!selected) {
+                log("no Touch Plus paired yet");
+                return;
+            }
+            if (load_selected(*selected)) break;
+            if (!with_stylus || selected->bond != stylus_bond) return;
         }
         primary = std::make_unique<Publisher>(args.state, args.hand == "right", args.roy_shared);
         if (secondary) left = std::make_unique<Publisher>(left_state, 0, args.roy_shared);
         recent.insert(bond->id);
         if (secondary) recent.insert(secondary->id);
-        if (args.hand == "right" && fs::exists(stylus_bond)) {
+        if (args.bond == stylus_bond) {
+            stylus = bond;
+            stylus_primary = true;
+        } else if (args.hand == "right" && fs::exists(stylus_bond)) {
             try {
                 auto pen = load_bond(stylus_bond);
                 require(pen.host == bond->host && pen.network == bond->network && pen.id != bond->id
@@ -487,7 +515,8 @@ class Service {
             }
         }
         modes.quest_paired = true;
-        log("hosting the " + args.hand + (secondary ? " and left" : "") + " Touch Plus"
+        if (stylus_primary) log(std::string("hosting the MX Ink stylus") + (secondary ? " and left Touch Plus" : ""));
+        else log("hosting the " + args.hand + (secondary ? " and left" : "") + " Touch Plus"
             + (stylus ? "; the MX Ink stylus swaps in for the right one" : ""));
     }
     // While pairing, the Frame controllers are off the radio, so their state says nothing about switching.
@@ -497,34 +526,37 @@ class Service {
         publish(time);
     }
     bool pair_one(Pairing& radio, const Advert& advert) {
-        const auto side = advert.side();
+        const auto side = pairing.device == "stylus" ? "stylus" : advert.side();
         pairing.state = "pairing";
         pairing.side = side;
         next_status = 0;
         pairing_tick();
-        const auto target = bond_path(side), other = bond_path(side == "left" ? "right" : "left");
-        const auto staged = state_dir() / ("." + side + "-touch-plus.bond.json.pairing");
+        const auto target = bond_path(side);
+        const auto staged = state_dir() / ("." + target.filename().string() + ".pairing");
+        const std::string device = side == "stylus" ? "MX Ink" : side + " Touch Plus";
         try {
             fs::create_directories(state_dir());
             fs::permissions(state_dir(), fs::perms::owner_all, fs::perm_options::replace);
             fs::remove(staged);
             std::optional<Bond> share;
-            if (fs::exists(other)) {
-                try { share = load_bond(other); } catch (const std::exception& error) {
-                    log("pairing: not sharing the " + std::string(side == "left" ? "right" : "left") + " pairing: " + error.what());
+            // Everything Roy hosts has to be on one Pulsar network, so join whichever pairing exists.
+            for (const std::string other : {"right", "left", "stylus"}) {
+                if (share || other == side || !fs::exists(bond_path(other))) continue;
+                try { share = load_bond(bond_path(other)); } catch (const std::exception& error) {
+                    log("pairing: not sharing the " + other + " pairing: " + error.what());
                 }
             }
             radio.connect(advert.id, 15);
             radio.bond(advert.id, staged, share);
             fs::rename(staged, target);
             pairing.paired.push_back(side);
-            log("pairing: " + side + " Touch Plus " + hex(advert.id, 16) + " paired");
+            log("pairing: " + device + " " + hex(advert.id, 16) + " type " + hex(advert.type, 8) + " paired");
             return true;
         } catch (const std::exception& error) {
             std::error_code ignored;
             fs::remove(staged, ignored);
             if (stopping || pair_cancel) throw;
-            log("pairing: " + side + " Touch Plus " + hex(advert.id, 16) + " failed: " + error.what());
+            log("pairing: " + device + " " + hex(advert.id, 16) + " type " + hex(advert.type, 8) + " failed: " + error.what());
             return false;
         }
     }
@@ -538,7 +570,8 @@ class Service {
         modes.handover_since.reset();
         primary.reset();
         left.reset();
-        log("pairing: listening for a Touch Plus in pairing mode");
+        const bool pen = pairing.device == "stylus";
+        log(std::string("pairing: listening for ") + (pen ? "an MX Ink" : "a Touch Plus") + " in pairing mode");
         try {
             Pairing radio([this] { pairing_tick(); return stopping || pair_cancel; });
             radio.discover();
@@ -548,11 +581,15 @@ class Service {
                 try { if (fs::exists(bond_path(side))) known_ids.insert(load_bond(bond_path(side)).id); }
                 catch (const std::exception&) {}
             }
+            // Not from the file: a stylus left on another network isn't in use and has to pair again.
+            if (stylus) known_ids.insert(stylus->id);
             while (!stopping && !pair_cancel && now() < pairing.deadline) {
                 pairing_tick();
                 std::optional<Advert> found;
                 for (const auto& advert : radio.adverts()) {
-                    const bool done = std::find(pairing.paired.begin(), pairing.paired.end(), advert.side()) != pairing.paired.end();
+                    // The user says which kind is pairing; a Touch Plus never pairs as the stylus.
+                    const bool done = pen ? advert.touch_plus()
+                        : std::find(pairing.paired.begin(), pairing.paired.end(), advert.side()) != pairing.paired.end();
                     if (!found && !done && !known_ids.count(advert.id) && attempts[advert.id] < 3) found = advert;
                 }
                 if (found) {
@@ -562,7 +599,7 @@ class Service {
                         // Leave time to put the other controller into pairing mode.
                         pairing.deadline = std::max(pairing.deadline, now() + 20);
                     }
-                    if (pairing.paired.size() == 2) break;
+                    if (pairing.paired.size() == (pen ? 1 : 2)) break;
                     pairing.state = "searching";
                     pairing.side.clear();
                     radio.discover();
@@ -578,6 +615,7 @@ class Service {
         pairing.finished = now();
         pair_cancel = false;
         load_bonds();
+        if (pen && stylus && !pairing.paired.empty()) stylus_primary = true;  // it's in hand: host it first
         modes.hold(now() + 15);
         // The controllers just paired are in hand, and a freshly paired Touch Plus barely answers the wake
         // probe, so switch to them now rather than wait for a wake-up.
